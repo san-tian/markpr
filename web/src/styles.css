@@ -1210,3 +1210,332 @@ a:hover {
   max-width: 440px;
   line-height: 1.6;
 }
+
+/* LaTeX & PDF Preview */
+.tree-badge-tex {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pill-success {
+  background: var(--add-bg);
+  color: var(--add-text);
+  border: 1px solid var(--add-strong);
+}
+
+.pill-error {
+  background: var(--del-bg);
+  color: var(--del-text);
+  border: 1px solid var(--del-strong);
+}
+
+@keyframes markpr-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin-icon {
+  animation: markpr-spin 0.9s linear infinite;
+}
+
+.latex-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.latex-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.latex-log-drawer {
+  flex-shrink: 0;
+  max-height: 210px;
+  overflow-y: auto;
+  padding: 10px 14px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.latex-log-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.latex-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.latex-diag-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  line-height: 1.45;
+}
+
+.latex-diag-item.is-error {
+  background: var(--del-bg);
+  color: var(--del-text);
+}
+
+.latex-diag-item.is-warn {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.latex-line-link {
+  border: none;
+  background: rgba(79, 70, 229, 0.14);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.latex-line-link:hover {
+  background: rgba(79, 70, 229, 0.24);
+}
+
+.latex-raw-log {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  max-height: 120px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.latex-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.latex-body.is-split > .latex-source-scroll {
+  width: 44%;
+  border-right: 1px solid var(--border);
+}
+
+.latex-body.is-split > .latex-pdf-scroll {
+  width: 56%;
+}
+
+.latex-pdf-scroll {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  background: var(--bg-canvas);
+  padding: 18px 20px 64px;
+}
+
+.latex-source-scroll {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  background: var(--bg-surface);
+  padding: 12px 0 64px;
+}
+
+.latex-source-paper {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.latex-source-line {
+  display: flex;
+  align-items: flex-start;
+  padding: 0 16px 0 0;
+}
+
+.latex-source-line.has-annotation {
+  background: rgba(79, 70, 229, 0.08);
+  border-left: 3px solid var(--accent);
+}
+
+.latex-source-ln {
+  flex-shrink: 0;
+  width: 52px;
+  padding-right: 12px;
+  text-align: right;
+  color: var(--text-muted);
+  user-select: none;
+  cursor: pointer;
+}
+
+.latex-source-ln:hover {
+  color: var(--accent);
+}
+
+.latex-source-code {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.latex-editor-pdf-pane {
+  padding: 16px 18px 48px !important;
+  background: var(--bg-canvas) !important;
+}
+
+.latex-editor-errors {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--del-bg);
+  border: 1px solid var(--del-strong);
+  color: var(--del-text);
+  font-size: 12px;
+}
+
+.pdf-pages-host {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  width: 100%;
+}
+
+.pdf-page-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.pdf-page-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.03em;
+}
+
+.pdf-page-canvas-wrap {
+  position: relative;
+  background: #ffffff;
+  border-radius: 6px;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+}
+
+[data-theme='dark'] .pdf-page-canvas-wrap {
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.pdf-page-canvas {
+  display: block;
+}
+
+.pdf-status-card {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 28px auto;
+  padding: 12px 18px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 13px;
+  box-shadow: var(--shadow-sm);
+}
+
+.pdf-status-error {
+  background: var(--del-bg);
+  border-color: var(--del-strong);
+  color: var(--del-text);
+}
+
+/* pdf.js v5 TextLayer alignment for crisp text selection on rendered PDF pages */
+.textLayer {
+  color-scheme: only light;
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  -webkit-text-size-adjust: none;
+  -moz-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 2;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  -webkit-user-select: text;
+  -moz-user-select: text;
+  user-select: text;
+}
+
+.textLayer > :not(.markedContent),
+.textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.textLayer .markedContent {
+  display: contents;
+}
+
+.textLayer ::selection {
+  background: rgba(79, 70, 229, 0.28);
+}

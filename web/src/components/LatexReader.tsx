@@ -1,0 +1,822 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Code2,
+  Columns2,
+  Download,
+  FileText,
+  Loader2,
+  Maximize2,
+  MessageSquarePlus,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Terminal,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { api } from '../api';
+import type {
+  GiteaConnection,
+  LatexCompileResult,
+  SelectionDraft,
+  StagedAnnotation,
+  UnifiedAnnotation,
+} from '../types';
+import { PdfPreview } from './PdfPreview';
+
+type LatexViewMode = 'pdf' | 'split' | 'source';
+
+interface Props {
+  conn: GiteaConnection;
+  owner: string;
+  repo: string;
+  filePath: string;
+  gitRef: string;
+  rawContent: string;
+  latexAvailable: boolean;
+  annotations: UnifiedAnnotation[];
+  stagedAnnotations: StagedAnnotation[];
+  focusedLine: number | null;
+  focusedHeading: { text: string; nonce: number } | null;
+  onJumpToEdit: (line: number) => void;
+  onStageAnnotation: (draft: SelectionDraft, body: string) => void;
+  onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
+}
+
+function normalizeForMatch(s: string): string {
+  return s
+    .replace(/-\s+/g, '')
+    .replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])?\{([^}]*)\}/g, '$1')
+    .replace(/\\[a-zA-Z]+\*?/g, ' ')
+    .replace(/[{}$~`^_]/g, ' ')
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fff]+/g, ' ')
+    .toLowerCase()
+    .trim();
+}
+
+function matchPdfQuoteToTexLines(rawTex: string, quote: string): [number, number] {
+  const lines = rawTex.split('\n');
+  const normQuote = normalizeForMatch(quote);
+  if (normQuote.length < 4) return [1, 1];
+
+  const probe = normQuote.slice(0, 80);
+  const tokens = normQuote.split(' ').filter((w) => w.length >= 3);
+
+  let bestLine = 1;
+  let bestScore = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || trimmed.startsWith('%')) continue;
+    const normLine = normalizeForMatch(trimmed);
+    if (!normLine) continue;
+
+    if (normLine.includes(probe)) {
+      return [i + 1, i + 1];
+    }
+
+    // Also check a 2-line window for wrapped sentences
+    const nextNorm = i + 1 < lines.length ? normalizeForMatch(lines[i + 1]) : '';
+    const pair = `${normLine} ${nextNorm}`.trim();
+    if (pair.includes(probe)) {
+      return [i + 1, Math.min(lines.length, i + 2)];
+    }
+
+    if (tokens.length > 0) {
+      let hits = 0;
+      for (const tok of tokens.slice(0, 14)) {
+        if (pair.includes(tok)) hits += 1;
+      }
+      const score = hits / Math.min(tokens.length, 14);
+      if (score > bestScore) {
+        bestScore = score;
+        bestLine = i + 1;
+      }
+    }
+  }
+
+  return bestScore >= 0.35 ? [bestLine, bestLine] : [1, 1];
+}
+
+export const LatexReader: React.FC<Props> = ({
+  conn,
+  owner,
+  repo,
+  filePath,
+  gitRef,
+  rawContent,
+  latexAvailable,
+  annotations,
+  stagedAnnotations,
+  focusedLine,
+  focusedHeading,
+  onJumpToEdit,
+  onStageAnnotation,
+  onNotify,
+}) => {
+  const [viewMode, setViewMode] = useState<LatexViewMode>('pdf');
+  const [zoom, setZoom] = useState<number | 'fit'>('fit');
+  const [compiling, setCompiling] = useState(false);
+  const [compileResult, setCompileResult] = useState<LatexCompileResult | null>(null);
+  const [compileError, setCompileError] = useState<string | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [numPages, setNumPages] = useState(0);
+  const [showLog, setShowLog] = useState(false);
+
+  // Floating selection annotation state
+  const pdfScrollRef = useRef<HTMLDivElement>(null);
+  const pdfHostRef = useRef<HTMLDivElement | null>(null);
+  const sourceScrollRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [selection, setSelection] = useState<(SelectionDraft & { page?: number; fromSource?: boolean }) | null>(null);
+  const [composing, setComposing] = useState(false);
+  const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null);
+  const [commentBody, setCommentBody] = useState('');
+
+  const lines = useMemo(() => rawContent.split('\n'), [rawContent]);
+
+  const annotatedLines = useMemo(() => {
+    const set = new Set<number>();
+    for (const a of annotations) {
+      if (!a.resolved && a.line_start > 0) {
+        for (let l = a.line_start; l <= Math.max(a.line_start, a.line_end); l += 1) {
+          set.add(l);
+        }
+      }
+    }
+    for (const s of stagedAnnotations) {
+      for (let l = s.lineStart; l <= Math.max(s.lineStart, s.lineEnd); l += 1) {
+        set.add(l);
+      }
+    }
+    return set;
+  }, [annotations, stagedAnnotations]);
+
+  const runCompile = useCallback(async () => {
+    if (!latexAvailable) return;
+    setCompiling(true);
+    setCompileError(null);
+    try {
+      const res = await api.compileLatex(conn, owner, repo, {
+        path: filePath,
+        ref: gitRef,
+      });
+      setCompileResult(res);
+      if (res.ok) {
+        setNumPages(res.page_count);
+      } else {
+        setShowLog(true);
+      }
+    } catch (err) {
+      setCompileError(err instanceof Error ? err.message : 'LaTeX 编译失败');
+    } finally {
+      setCompiling(false);
+    }
+  }, [conn, owner, repo, filePath, gitRef, latexAvailable]);
+
+  useEffect(() => {
+    setCompileResult(null);
+    setCompileError(null);
+    setCurrentPage(1);
+    setNumPages(0);
+    setShowLog(false);
+    if (latexAvailable) {
+      void runCompile();
+    } else {
+      setViewMode('source');
+    }
+  }, [runCompile, latexAvailable]);
+
+  // Scroll source line into view when focusedLine changes
+  useEffect(() => {
+    if (!focusedLine || !sourceScrollRef.current) return;
+    const row = sourceScrollRef.current.querySelector<HTMLElement>(
+      `[data-tex-line="${focusedLine}"]`,
+    );
+    if (row) {
+      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      row.classList.add('flash-highlight');
+      const timer = window.setTimeout(() => row.classList.remove('flash-highlight'), 1800);
+      return () => window.clearTimeout(timer);
+    }
+  }, [focusedLine, viewMode]);
+
+  // Close floating popover on outside click
+  useEffect(() => {
+    const onMouseDown = (e: MouseEvent) => {
+      if (popoverRef.current?.contains(e.target as Node)) return;
+      if (pdfHostRef.current?.contains(e.target as Node)) return;
+      if (sourceScrollRef.current?.contains(e.target as Node)) return;
+      setSelection(null);
+      setComposing(false);
+    };
+    window.addEventListener('mousedown', onMouseDown);
+    return () => window.removeEventListener('mousedown', onMouseDown);
+  }, []);
+
+  // Compute smart viewport-aware position for floating popover
+  useLayoutEffect(() => {
+    const activeScroller = selection?.fromSource ? sourceScrollRef.current : pdfScrollRef.current;
+    if (!selection || !activeScroller || !popoverRef.current) {
+      setPopoverPos(null);
+      return;
+    }
+    const popRect = popoverRef.current.getBoundingClientRect();
+    const popW = popRect.width || (composing ? 360 : 210);
+    const popH = popRect.height || (composing ? 180 : 40);
+    const gap = 10;
+
+    const visibleTop = activeScroller.scrollTop + 10;
+    const visibleBottom = activeScroller.scrollTop + activeScroller.clientHeight - 10;
+    const spaceAbove = selection.rect.top - visibleTop;
+    const spaceBelow = visibleBottom - selection.rect.bottom;
+
+    let top: number;
+    if (composing) {
+      top =
+        spaceBelow >= popH + gap || spaceBelow >= spaceAbove
+          ? selection.rect.bottom + gap
+          : selection.rect.top - popH - gap;
+    } else {
+      top =
+        spaceAbove >= popH + gap
+          ? selection.rect.top - popH - gap
+          : selection.rect.bottom + gap;
+    }
+    const maxTop = Math.max(visibleTop, visibleBottom - popH);
+    top = Math.min(Math.max(top, visibleTop), maxTop);
+
+    const idealLeft = selection.rect.left - popW / 2;
+    const maxLeft = Math.max(12, activeScroller.clientWidth - popW - 12);
+    const left = Math.min(Math.max(idealLeft, 12), maxLeft);
+    setPopoverPos({ top, left });
+  }, [selection, composing]);
+
+  function handlePdfMouseUp() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) {
+      if (!composing) setSelection(null);
+      return;
+    }
+    const text = sel.toString().replace(/\s+/g, ' ').trim();
+    if (text.length < 2) return;
+    if (!pdfHostRef.current || !pdfScrollRef.current) return;
+    if (!pdfHostRef.current.contains(sel.anchorNode) || !pdfHostRef.current.contains(sel.focusNode)) {
+      return;
+    }
+
+    // Determine which PDF page the selection is on
+    let cur: Node | null = sel.anchorNode;
+    let pageNum = currentPage;
+    while (cur && cur !== pdfHostRef.current) {
+      if (cur instanceof HTMLElement && cur.hasAttribute('data-pdf-page')) {
+        pageNum = Number(cur.getAttribute('data-pdf-page') || currentPage);
+        break;
+      }
+      cur = cur.parentNode;
+    }
+
+    const scroller = pdfScrollRef.current;
+    const range = sel.getRangeAt(0);
+    const sRect = scroller.getBoundingClientRect();
+    const rawRects = Array.from(range.getClientRects()).filter((r) => r.width > 0.5 && r.height > 0.5);
+    const fallbackRect = range.getBoundingClientRect();
+    const clientRects = rawRects.length > 0 ? rawRects : [fallbackRect];
+
+    const highlights = clientRects.map((r) => ({
+      top: r.top - sRect.top + scroller.scrollTop,
+      left: r.left - sRect.left + scroller.scrollLeft,
+      width: r.width,
+      height: r.height,
+    }));
+
+    const minTop = Math.min(...highlights.map((r) => r.top));
+    const maxBottom = Math.max(...highlights.map((r) => r.top + r.height));
+    const minLeft = Math.min(...highlights.map((r) => r.left));
+    const maxRight = Math.max(...highlights.map((r) => r.left + r.width));
+
+    const [lineStart, lineEnd] = matchPdfQuoteToTexLines(rawContent, text);
+    const quoteWithPage = `[P.${pageNum}] ${text.slice(0, 260)}`;
+
+    setSelection({
+      lineStart,
+      lineEnd,
+      quote: quoteWithPage,
+      prefix: '',
+      suffix: '',
+      page: pageNum,
+      fromSource: false,
+      highlights,
+      rect: {
+        top: minTop,
+        bottom: maxBottom,
+        left: (minLeft + maxRight) / 2,
+        width: maxRight - minLeft,
+      },
+    });
+    setComposing(false);
+    setCommentBody('');
+  }
+
+  function handleSourceMouseUp() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) {
+      if (!composing) setSelection(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (text.length < 2) return;
+    const scroller = sourceScrollRef.current;
+    if (!scroller) return;
+    if (!scroller.contains(sel.anchorNode) || !scroller.contains(sel.focusNode)) return;
+
+    const findLine = (n: Node | null): number => {
+      let cur: Node | null = n;
+      while (cur && cur !== scroller) {
+        if (cur instanceof HTMLElement && cur.hasAttribute('data-tex-line')) {
+          return Number(cur.getAttribute('data-tex-line') || 1);
+        }
+        cur = cur.parentNode;
+      }
+      return 1;
+    };
+    const a = findLine(sel.anchorNode);
+    const b = findLine(sel.focusNode);
+    const lineStart = Math.min(a, b);
+    const lineEnd = Math.max(a, b);
+
+    const range = sel.getRangeAt(0);
+    const sRect = scroller.getBoundingClientRect();
+    const rawRects = Array.from(range.getClientRects()).filter((r) => r.width > 0.5 && r.height > 0.5);
+    const fallbackRect = range.getBoundingClientRect();
+    const clientRects = rawRects.length > 0 ? rawRects : [fallbackRect];
+
+    const highlights = clientRects.map((r) => ({
+      top: r.top - sRect.top + scroller.scrollTop,
+      left: r.left - sRect.left + scroller.scrollLeft,
+      width: r.width,
+      height: r.height,
+    }));
+
+    const minTop = Math.min(...highlights.map((r) => r.top));
+    const maxBottom = Math.max(...highlights.map((r) => r.top + r.height));
+    const minLeft = Math.min(...highlights.map((r) => r.left));
+    const maxRight = Math.max(...highlights.map((r) => r.left + r.width));
+
+    setSelection({
+      lineStart,
+      lineEnd,
+      quote: text.slice(0, 280),
+      prefix: '',
+      suffix: '',
+      fromSource: true,
+      highlights,
+      rect: {
+        top: minTop,
+        bottom: maxBottom,
+        left: (minLeft + maxRight) / 2,
+        width: maxRight - minLeft,
+      },
+    });
+    setComposing(false);
+    setCommentBody('');
+  }
+
+  function handleAddToStaging() {
+    if (!selection || !commentBody.trim()) return;
+    onStageAnnotation(selection, commentBody.trim());
+    setSelection(null);
+    setComposing(false);
+    setCommentBody('');
+    window.getSelection()?.removeAllRanges();
+  }
+
+  async function handleDownloadPdf() {
+    if (!compileResult?.pdf_url) return;
+    try {
+      const headers: Record<string, string> = {};
+      if (conn.url) headers['X-Gitea-Url'] = conn.url;
+      if (conn.token) headers['X-Gitea-Token'] = conn.token;
+      const res = await fetch(compileResult.pdf_url, { headers });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const stem = (filePath.split('/').pop() || 'paper').replace(/\.tex$/i, '');
+      a.href = url;
+      a.download = `${stem}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      onNotify(`已开始下载 ${stem}.pdf`, 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? `下载失败: ${err.message}` : '下载 PDF 失败', 'error');
+    }
+  }
+
+  const totalPages = numPages || compileResult?.page_count || 0;
+  const warnCount = compileResult?.warnings.length ?? 0;
+  const errCount = compileResult?.errors.length ?? 0;
+
+  const renderPopover = (forSource: boolean) => {
+    if (!selection || Boolean(selection.fromSource) !== forSource) return null;
+    return (
+      <>
+        {selection.highlights && selection.highlights.length > 0 && (
+          <div className="selection-highlight-layer" aria-hidden="true">
+            {selection.highlights.map((h, i) => (
+              <div
+                key={i}
+                className="selection-highlight-box"
+                style={{ top: h.top, left: h.left, width: h.width, height: h.height }}
+              />
+            ))}
+          </div>
+        )}
+        <div
+          ref={popoverRef}
+          className="selection-popover"
+          style={{
+            top: popoverPos ? popoverPos.top : selection.rect.bottom + 10,
+            left: popoverPos ? popoverPos.left : Math.max(12, selection.rect.left - 110),
+            visibility: popoverPos ? 'visible' : 'hidden',
+          }}
+        >
+          {!composing ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={() => {
+                  setComposing(true);
+                  window.getSelection()?.removeAllRanges();
+                }}
+              >
+                <MessageSquarePlus size={13} /> 添加批注
+              </button>
+              <button
+                className="btn btn-sm btn-ghost"
+                onClick={() => {
+                  const ln = selection.lineStart;
+                  setSelection(null);
+                  onJumpToEdit(ln);
+                }}
+              >
+                <Pencil size={13} /> 编辑 L{selection.lineStart}
+              </button>
+              <button
+                className="btn btn-sm btn-ghost btn-icon"
+                onClick={() => setSelection(null)}
+                title="关闭"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ) : (
+            <div className="annotate-composer">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span className="pill pill-accent">
+                  {selection.page ? `P.${selection.page} · ` : ''}
+                  L{selection.lineStart}
+                  {selection.lineEnd > selection.lineStart ? `–L${selection.lineEnd}` : ''}
+                </span>
+                <button
+                  className="btn btn-sm btn-ghost btn-icon"
+                  onClick={() => {
+                    setComposing(false);
+                    setSelection(null);
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <div className="annotation-quote">{selection.quote}</div>
+              <textarea
+                className="textarea-input"
+                rows={3}
+                autoFocus
+                placeholder="输入批注内容，加入右侧暂存区（⌘/Ctrl + Enter 提交）..."
+                value={commentBody}
+                onChange={(e) => setCommentBody(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && commentBody.trim()) {
+                    e.preventDefault();
+                    handleAddToStaging();
+                  } else if (e.key === 'Escape') {
+                    setComposing(false);
+                    setSelection(null);
+                  }
+                }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  先存入右侧暂存区，可统一复制或合并建 Issue
+                </span>
+                <button
+                  className="btn btn-sm btn-primary"
+                  disabled={!commentBody.trim()}
+                  onClick={handleAddToStaging}
+                >
+                  <Plus size={13} /> 加入暂存区
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </>
+    );
+  };
+
+  return (
+    <div className="latex-shell">
+      {/* LaTeX Reader Toolbar */}
+      <div className="latex-toolbar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span className="pill pill-accent" title="LaTeX 实时编译排版">
+            LaTeX
+          </span>
+          {compiling ? (
+            <span className="pill" style={{ gap: 5 }}>
+              <Loader2 size={12} className="spin-icon" /> 正在编译 PDF...
+            </span>
+          ) : compileResult?.ok ? (
+            <>
+              <span className="pill pill-success" title="论文编译总页数">
+                <CheckCircle2 size={12} /> {totalPages} 页
+              </span>
+              {totalPages > 0 && viewMode !== 'source' && (
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  第 {currentPage} / {totalPages} 页
+                </span>
+              )}
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                {compileResult.cached
+                  ? '缓存命中'
+                  : `${(compileResult.compile_ms / 1000).toFixed(1)}s`}
+              </span>
+            </>
+          ) : compileResult && !compileResult.ok ? (
+            <span className="pill pill-error">
+              <AlertTriangle size={12} /> 编译出错 ({errCount})
+            </span>
+          ) : !latexAvailable ? (
+            <span className="pill pill-warn">服务端未安装 Tectonic 编译器</span>
+          ) : null}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <div className="segmented">
+            <button
+              className={viewMode === 'pdf' ? 'active' : ''}
+              onClick={() => setViewMode('pdf')}
+              disabled={!latexAvailable}
+            >
+              <FileText size={12} /> PDF 排版
+            </button>
+            <button
+              className={viewMode === 'split' ? 'active' : ''}
+              onClick={() => setViewMode('split')}
+              disabled={!latexAvailable}
+            >
+              <Columns2 size={12} /> 双栏对照
+            </button>
+            <button
+              className={viewMode === 'source' ? 'active' : ''}
+              onClick={() => setViewMode('source')}
+            >
+              <Code2 size={12} /> 源码
+            </button>
+          </div>
+
+          {viewMode !== 'source' && compileResult?.ok && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+              <button
+                className="btn btn-sm btn-ghost btn-icon"
+                title="缩小"
+                onClick={() =>
+                  setZoom((z) => {
+                    const base = z === 'fit' ? 1.15 : z;
+                    return Math.max(0.6, Number((base - 0.15).toFixed(2)));
+                  })
+                }
+              >
+                <ZoomOut size={13} />
+              </button>
+              <button
+                className={`btn btn-sm ${zoom === 'fit' ? 'btn-primary' : 'btn-ghost'}`}
+                title="适应窗口宽度"
+                onClick={() => setZoom('fit')}
+                style={{ minWidth: 52, padding: '4px 6px' }}
+              >
+                {zoom === 'fit' ? (
+                  <>
+                    <Maximize2 size={11} /> 适宽
+                  </>
+                ) : (
+                  `${Math.round(zoom * 100)}%`
+                )}
+              </button>
+              <button
+                className="btn btn-sm btn-ghost btn-icon"
+                title="放大"
+                onClick={() =>
+                  setZoom((z) => {
+                    const base = z === 'fit' ? 1.15 : z;
+                    return Math.min(2.2, Number((base + 0.15).toFixed(2)));
+                  })
+                }
+              >
+                <ZoomIn size={13} />
+              </button>
+            </div>
+          )}
+
+          {compileResult && (
+            <button
+              className={`btn btn-sm ${showLog ? 'btn-primary' : ''}`}
+              onClick={() => setShowLog((s) => !s)}
+              title="查看编译日志与排版警告"
+            >
+              <Terminal size={12} />
+              日志
+              {errCount > 0 ? (
+                <span className="pill pill-error" style={{ padding: '0 5px' }}>
+                  {errCount}
+                </span>
+              ) : warnCount > 0 ? (
+                <span className="pill pill-warn" style={{ padding: '0 5px' }}>
+                  {warnCount}
+                </span>
+              ) : null}
+            </button>
+          )}
+
+          {latexAvailable && (
+            <button
+              className="btn btn-sm"
+              onClick={() => void runCompile()}
+              disabled={compiling}
+              title="重新编译 LaTeX"
+            >
+              <RefreshCw size={12} className={compiling ? 'spin-icon' : ''} /> 编译
+            </button>
+          )}
+
+          {compileResult?.ok && compileResult.pdf_url && (
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => void handleDownloadPdf()}
+              title="下载编译好的 PDF"
+            >
+              <Download size={12} /> PDF
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Diagnostics / Compile Log Drawer */}
+      {showLog && compileResult && (
+        <div className="latex-log-drawer">
+          <div className="latex-log-header">
+            <strong>
+              编译诊断 · 入口 <code>{compileResult.root_path}</code>
+            </strong>
+            <button
+              className="btn btn-sm btn-ghost btn-icon"
+              onClick={() => setShowLog(false)}
+            >
+              <X size={13} />
+            </button>
+          </div>
+          {compileResult.errors.length > 0 && (
+            <div className="latex-diag-list">
+              {compileResult.errors.map((d, idx) => (
+                <div key={`err-${idx}`} className="latex-diag-item is-error">
+                  <AlertTriangle size={13} />
+                  <span>
+                    {d.file ? <code>{d.file}</code> : null}
+                    {d.line ? (
+                      <button
+                        className="latex-line-link"
+                        onClick={() => onJumpToEdit(d.line!)}
+                      >
+                        L{d.line}
+                      </button>
+                    ) : null}{' '}
+                    {d.message}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {compileResult.warnings.length > 0 && (
+            <div className="latex-diag-list">
+              {compileResult.warnings.slice(0, 25).map((d, idx) => (
+                <div key={`warn-${idx}`} className="latex-diag-item is-warn">
+                  <AlertTriangle size={12} />
+                  <span>
+                    {d.file ? <code>{d.file}</code> : null}
+                    {d.line ? (
+                      <button
+                        className="latex-line-link"
+                        onClick={() => onJumpToEdit(d.line!)}
+                      >
+                        L{d.line}
+                      </button>
+                    ) : null}{' '}
+                    {d.message}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {compileResult.errors.length === 0 && compileResult.warnings.length === 0 && (
+            <div style={{ fontSize: 12, color: 'var(--add-text)', padding: '4px 0' }}>
+              零错误、零警告，编译干净通过。
+            </div>
+          )}
+          {compileResult.log && (
+            <details style={{ marginTop: 6 }}>
+              <summary style={{ fontSize: 11.5, color: 'var(--text-muted)', cursor: 'pointer' }}>
+                展开原始 Tectonic 输出
+              </summary>
+              <pre className="latex-raw-log">{compileResult.log}</pre>
+            </details>
+          )}
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className={`latex-body ${viewMode === 'split' ? 'is-split' : ''}`}>
+        {(viewMode === 'source' || viewMode === 'split') && (
+          <div
+            ref={sourceScrollRef}
+            className="latex-source-scroll"
+            onMouseUp={handleSourceMouseUp}
+          >
+            <div className="latex-source-paper">
+              {lines.map((lineText, idx) => {
+                const ln = idx + 1;
+                const hasAnn = annotatedLines.has(ln);
+                return (
+                  <div
+                    key={ln}
+                    data-tex-line={ln}
+                    className={`latex-source-line ${hasAnn ? 'has-annotation' : ''}`}
+                  >
+                    <span
+                      className="latex-source-ln"
+                      onClick={() => onJumpToEdit(ln)}
+                      title="点击跳转到编辑模式该行"
+                    >
+                      {ln}
+                    </span>
+                    <span className="latex-source-code">{lineText || ' '}</span>
+                  </div>
+                );
+              })}
+            </div>
+            {renderPopover(true)}
+          </div>
+        )}
+
+        {(viewMode === 'pdf' || viewMode === 'split') && (
+          <div ref={pdfScrollRef} className="latex-pdf-scroll">
+            {compileError && (
+              <div className="pdf-status-card pdf-status-error">{compileError}</div>
+            )}
+            {compiling && !compileResult && (
+              <div className="pdf-status-card">
+                <Loader2 size={20} className="spin-icon" />
+                <span>首次编译 LaTeX + BibTeX，请稍候 2–5 秒...</span>
+              </div>
+            )}
+            {compileResult && !compileResult.ok && !compiling && (
+              <div className="pdf-status-card pdf-status-error">
+                LaTeX 编译未通过，请查看上方诊断日志定位报错行。
+              </div>
+            )}
+            {compileResult?.ok && compileResult.pdf_url && (
+              <PdfPreview
+                pdfUrl={compileResult.pdf_url}
+                conn={conn}
+                zoom={zoom}
+                jumpToHeading={focusedHeading}
+                onNumPages={setNumPages}
+                onCurrentPageChange={setCurrentPage}
+                onContainerRef={(el) => {
+                  pdfHostRef.current = el;
+                }}
+                onMouseUp={handlePdfMouseUp}
+              />
+            )}
+            {renderPopover(false)}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -8,6 +8,7 @@ import type {
   GiteaPullRequest,
   GiteaRepo,
   GiteaUser,
+  LatexCompileResult,
   PullDetailResponse,
   PullDiffResponse,
   RenderedMarkdown,
@@ -103,6 +104,26 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ content, ...ctx }),
     }),
+
+  compileLatex: (
+    conn: GiteaConnection,
+    owner: string,
+    repo: string,
+    payload: {
+      path: string;
+      ref?: string;
+      content_override?: string;
+      root_path?: string;
+    },
+  ) =>
+    apiFetch<LatexCompileResult>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/latex/compile`,
+      conn,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
 
   diffRaw: (old_content: string, new_content: string) =>
     apiFetch<DiffResult>('/diff', null, {

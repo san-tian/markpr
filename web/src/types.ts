@@ -3,6 +3,7 @@ export interface ServerConfig {
   default_gitea_url: string;
   allow_custom_url: boolean;
   has_default_token: boolean;
+  latex_available?: boolean;
 }
 
 export interface GiteaConnection {
@@ -66,7 +67,29 @@ export interface FileContent {
 export interface FileResponse {
   file: FileContent;
   is_markdown: boolean;
+  is_latex?: boolean;
   rendered: RenderedMarkdown | null;
+  latex_toc?: TocEntry[] | null;
+}
+
+export interface LatexDiagnostic {
+  severity: 'error' | 'warning' | string;
+  file?: string | null;
+  line?: number | null;
+  message: string;
+}
+
+export interface LatexCompileResult {
+  ok: boolean;
+  pdf_id: string | null;
+  pdf_url: string | null;
+  page_count: number;
+  compile_ms: number;
+  cached: boolean;
+  root_path: string;
+  warnings: LatexDiagnostic[];
+  errors: LatexDiagnostic[];
+  log: string;
 }
 
 export interface PrBranchRef {
@@ -170,7 +193,9 @@ export interface PullDiffResponse {
   new_sha: string;
   old_content: string;
   new_content: string;
+  is_latex?: boolean;
   rendered_new: RenderedMarkdown;
+  latex_toc?: TocEntry[] | null;
   diff: DiffResult;
 }
 

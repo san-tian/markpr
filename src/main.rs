@@ -6,6 +6,7 @@ mod config;
 mod diff;
 mod error;
 mod gitea;
+mod latex;
 mod markdown;
 
 use clap::Parser;

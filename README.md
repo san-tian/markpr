@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-**Gitea / Forgejo-native Markdown Document Studio for Human + AI Agent Collaboration.**
+**Gitea / Forgejo-native Markdown & LaTeX Document Studio for Human + AI Agent Collaboration.**
 
 MarkPR gives your self-hosted Gitea (or Forgejo) repositories a fast, editorial-grade reading, editing, rich-diffing, and inline-annotation experience — while keeping **Gitea as the single source of truth** (zero separate database!). Every edit lands cleanly as a Gitea Commit/PR, and every highlight annotation lands natively in Gitea PR Review Comments or tracking Issues.
 
@@ -40,8 +40,9 @@ When revising research papers, technical RFCs, or engineering plans with AI codi
 ## Key Features
 
 - **Zero Database / Gitea-Native**: No SQLite, no Postgres, no sync drift. All files, commits, PRs, reviews, and issues live directly in your Gitea/Forgejo instance.
-- **Editorial Reading, Math, Diagrams & Repo Images**: Server-side Rust `pulldown-cmark` AST rendering with exact `data-line-start/end` source maps, TOC sidebar, KaTeX math (`$...$` / `$$...$$`), lazy-loaded Mermaid diagrams, native proxying for relative repo images (e.g. `figures/*.png`), and Light/Dark themes.
-- **Diff-Safe Editing (CodeMirror 6)**: Edits raw Markdown directly without reformatting untouched lines, with live split preview, browser draft auto-save, local draft diff preview, and one-click **Commit to PR** (creates a branch + PR or appends to the active PR).
+- **Editorial Reading, Math, Diagrams & Repo Images**: Server-side Rust `pulldown-cmark` AST rendering with exact `data-line-start/end` source maps, left-sidebar TOC, KaTeX math (`$...$` / `$$...$$`), lazy-loaded Mermaid diagrams, native proxying for relative repo images (e.g. `figures/*.png`), and Light/Dark themes.
+- **First-Class LaTeX (`.tex`) + Live PDF Typography & Page Count**: Powered by [Tectonic](https://tectonic-typesetting.github.io/) (optional, sandboxed `--untrusted` + offline-cacheable) and `pdf.js`. Displays exact compiled page counts, multi-page Retina PDF preview with selectable text, PDF-to-`.tex` floating highlight annotations, clickable compiler diagnostics, `.tex` Outline TOC, CodeMirror 6 `sTeX` split editing (`⌘B` live compile), and one-click PDF download.
+- **Diff-Safe Editing (CodeMirror 6)**: Edits raw Markdown and LaTeX directly without reformatting untouched lines, with live split preview, browser draft auto-save, local draft diff preview, and explicit **Direct Push to `main`** or **Create PR** controls.
 - **Rendered Rich Diff + Source Word Diff + Round Diff**:
   - **Rendered Diff**: Word-level CJK & Latin inline diffs rendered directly in prose (`<del>` / `<ins>`), powered by Rust's `similar` crate.
   - **Source Diff**: Line + intra-line emphasis diff with clickable `+` buttons to post Gitea PR Review Comments on any line.

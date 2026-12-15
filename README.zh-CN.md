@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-**面向「人类 + AI Agent 协作」的 Gitea / Forgejo 原生 Markdown 文档工作台。**
+**面向「人类 + AI Agent 协作」的 Gitea / Forgejo 原生 Markdown 与 LaTeX 文档工作台。**
 
 MarkPR 为你自托管的 Gitea（或 Forgejo）仓库提供接近飞书 / Notion 的流畅阅读、源码保真编辑、渲染态 Diff 审阅与划词批注体验——同时坚持 **Gitea 即唯一真相源（零独立数据库）**。所有编辑原生落盘为 Gitea Commit / Pull Request，所有划词批注原生落盘为 Gitea PR Review 评论或追踪 Issue。
 
@@ -40,8 +40,9 @@ MarkPR 为你自托管的 Gitea（或 Forgejo）仓库提供接近飞书 / Notio
 ## 核心特性
 
 - **零数据库 / Gitea 原生**：无需 SQLite 或 PostgreSQL，不维护额外状态。所有文档、提交记录、PR、Review 评论与 Issue 均直接存放在你的 Gitea / Forgejo 实例中。
-- **精致排版与原生资源代理**：Rust 服务端通过 `pulldown-cmark` 解析 Markdown 并注入精确源码行号映射（`data-line-start/end`），内置大纲目录（TOC）、KaTeX 数学公式（`$...$` / `$$...$$`）、按需懒加载 Mermaid 图表、**仓库相对路径图片代理**（如 `figures/*.png` 在阅读器、双栏预览与 Rich Diff 中直接渲染）以及深浅色主题。
-- **零噪声编辑 → 提交 PR（CodeMirror 6）**：原文保真编辑、实时双栏预览、`localStorage` 防丢草稿、一键对比未提交草稿 Diff，保存时可选择追加到当前 PR 分支、自动建新分支并提 PR，或直接提交到分支。
+- **精致排版与原生资源代理**：Rust 服务端通过 `pulldown-cmark` 解析 Markdown 并注入精确源码行号映射（`data-line-start/end`），内置左侧大纲目录（TOC）、KaTeX 数学公式（`$...$` / `$$...$$`）、按需懒加载 Mermaid 图表、**仓库相对路径图片代理**（如 `figures/*.png` 在阅读器、双栏预览与 Rich Diff 中直接渲染）以及深浅色主题。
+- **原生 LaTeX（`.tex`）编译排版、页数统计与 PDF 划词批注**：集成沙箱化 [Tectonic](https://tectonic-typesetting.github.io/) 编译器（支持离线缓存）与 `pdf.js` 渲染器，打开 `.tex` 论文即可直观查看**实时总页数**、双栏学术排版、大纲跳转、编译警告/报错定位与一键下载 PDF；支持直接在编译后的 PDF 页面上划词添加批注（自动匹配回 `.tex` 源码行）以及 CodeMirror 6 源码 + PDF 实时双栏编辑（`⌘B` 触发编译）。
+- **零噪声编辑 → 直推主分支或提交 PR（CodeMirror 6）**：原文保真编辑 Markdown / LaTeX、实时双栏预览、`localStorage` 防丢草稿、一键对比未提交草稿 Diff，保存时可显式选择 **直接推到 `main`** 或 **创建 / 追加 PR**。
 - **三合一 Diff 审阅**：
   - **渲染态 Rich Diff**：基于 Rust `similar` 引擎的中英文词级语义 Diff，直观展示正文增删改。
   - **源码词级 Diff**：双行号 + 行内词级高亮，点击 `+` 原地提交 Gitea PR 行级评论。

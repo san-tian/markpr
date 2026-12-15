@@ -99,9 +99,9 @@ function buildTree(entries: TreeEntry[]): TreeNode[] {
   const sortNodes = (nodes: TreeNode[]) => {
     nodes.sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-      const aMd = isMd(a.name);
-      const bMd = isMd(b.name);
-      if (!a.isDir && aMd !== bMd) return aMd ? -1 : 1;
+      const aDoc = isMd(a.name) || isTex(a.name);
+      const bDoc = isMd(b.name) || isTex(b.name);
+      if (!a.isDir && aDoc !== bDoc) return aDoc ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
     nodes.forEach((n) => sortNodes(n.children));
@@ -112,6 +112,10 @@ function buildTree(entries: TreeEntry[]): TreeNode[] {
 
 function isMd(path: string): boolean {
   return /\.(md|markdown|mdx|mkd)$/i.test(path);
+}
+
+function isTex(path: string): boolean {
+  return /\.(tex|latex)$/i.test(path);
 }
 
 export const Sidebar: React.FC<Props> = ({
@@ -176,16 +180,18 @@ export const Sidebar: React.FC<Props> = ({
         );
       }
       const md = isMd(node.path);
+      const tex = isTex(node.path);
       return (
         <button
           key={node.path}
-          className={`tree-row ${md ? 'is-md' : ''} ${activeFilePath === node.path ? 'active' : ''}`}
+          className={`tree-row ${md || tex ? 'is-md' : ''} ${activeFilePath === node.path ? 'active' : ''}`}
           style={{ paddingLeft: 24 + depth * 14 }}
           onClick={() => onSelectFile(node.path)}
           title={node.path}
         >
-          {md ? <FileText size={14} style={{ flexShrink: 0 }} /> : <FileCode2 size={14} style={{ flexShrink: 0, opacity: 0.6 }} />}
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{node.name}</span>
+          {md || tex ? <FileText size={14} style={{ flexShrink: 0 }} /> : <FileCode2 size={14} style={{ flexShrink: 0, opacity: 0.6 }} />}
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>{node.name}</span>
+          {tex && <span className="tree-badge-tex">TeX</span>}
         </button>
       );
     });

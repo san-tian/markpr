@@ -18,6 +18,9 @@ use crate::config::AppConfig;
 use crate::diff::{compute_diff, compute_diff_with_base, DiffResult};
 use crate::error::{AppError, Result};
 use crate::gitea::{CreateReviewCommentInput, GiteaClient};
+use crate::latex::{
+    compile_repo_latex, extract_latex_toc, find_latex_compiler, is_latex_path, read_cached_pdf,
+};
 use crate::markdown::{render_markdown_with_base, ImageBase};
 
 #[derive(Clone)]
@@ -41,6 +44,11 @@ pub fn build_router(config: AppConfig) -> Router {
         .route("/repos/{owner}/{repo}/tree", get(get_tree))
         .route("/repos/{owner}/{repo}/file", get(get_file))
         .route("/repos/{owner}/{repo}/raw/{*path}", get(get_raw_file))
+        .route(
+            "/repos/{owner}/{repo}/latex/compile",
+            post(compile_latex),
+        )
+        .route("/latex/pdf/{pdf_id}", get(get_latex_pdf))
         .route("/repos/{owner}/{repo}/save", post(save_file))
         .route("/repos/{owner}/{repo}/pulls", get(list_pulls))
         .route("/repos/{owner}/{repo}/pulls/{index}", get(get_pull_detail))
@@ -160,6 +168,7 @@ async fn public_config(State(state): State<AppState>) -> Json<Value> {
         "default_gitea_url": suggested_url,
         "allow_custom_url": state.config.allow_custom_url,
         "has_default_token": state.config.default_token.is_some(),
+        "latex_available": find_latex_compiler(&state.config).is_some(),
     }))
 }
 
@@ -326,6 +335,7 @@ async fn get_file(
         .get_file(&owner, &repo, &q.path, q.git_ref.as_deref())
         .await?;
     let is_markdown = is_markdown_path(&file.path);
+    let is_latex = is_latex_path(&file.path);
     let img_base = ImageBase {
         owner,
         repo,
@@ -337,11 +347,74 @@ async fn get_file(
     } else {
         None
     };
+    let latex_toc = if is_latex {
+        Some(extract_latex_toc(&file.content))
+    } else {
+        None
+    };
     Ok(Json(json!({
         "file": file,
         "is_markdown": is_markdown,
+        "is_latex": is_latex,
         "rendered": rendered,
+        "latex_toc": latex_toc,
     })))
+}
+
+#[derive(Deserialize)]
+struct CompileLatexReq {
+    path: String,
+    #[serde(rename = "ref")]
+    git_ref: Option<String>,
+    content_override: Option<String>,
+    root_path: Option<String>,
+}
+
+async fn compile_latex(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo)): Path<(String, String)>,
+    Json(req): Json<CompileLatexReq>,
+) -> Result<Json<Value>> {
+    let client = client_from_headers(&state, &headers)?;
+    let branch = match req.git_ref.filter(|r| !r.trim().is_empty()) {
+        Some(r) => r,
+        None => client.get_repo(&owner, &repo).await?.default_branch,
+    };
+    let result = compile_repo_latex(
+        &state.config,
+        &client,
+        &owner,
+        &repo,
+        &branch,
+        &req.path,
+        req.content_override,
+        req.root_path,
+    )
+    .await?;
+    Ok(Json(json!(result)))
+}
+
+async fn get_latex_pdf(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(pdf_id): Path<String>,
+) -> Result<Response> {
+    let _client = client_from_headers(&state, &headers)?;
+    let bytes = read_cached_pdf(&state.config, &pdf_id)?;
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/pdf".to_string()),
+            (header::CACHE_CONTROL, "private, max-age=300".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("inline; filename=\"{}.pdf\"", &pdf_id[..12]),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
@@ -611,7 +684,13 @@ async fn get_pull_file_diff(
         git_ref: Some(head_ref.clone()),
     };
     let diff = compute_diff_with_base(&old_content, &new_content, Some(&img_base));
+    let is_latex = is_latex_path(&q.path);
     let rendered_new = render_markdown_with_base(&new_content, Some(&img_base));
+    let latex_toc = if is_latex {
+        Some(extract_latex_toc(&new_content))
+    } else {
+        None
+    };
 
     Ok(Json(json!({
         "path": q.path,
@@ -621,7 +700,9 @@ async fn get_pull_file_diff(
         "new_sha": new_sha,
         "old_content": old_content,
         "new_content": new_content,
+        "is_latex": is_latex,
         "rendered_new": rendered_new,
+        "latex_toc": latex_toc,
         "diff": diff,
     })))
 }
@@ -1464,6 +1545,10 @@ mod tests {
             public_gitea_url: Some("https://git.example.com".into()),
             default_token: None,
             allow_custom_url: true,
+            tectonic_bin: None,
+            tectonic_cache_dir: None,
+            tectonic_offline: false,
+            latex_work_dir: "/tmp/markpr-latex-test".into(),
         })
     }
 

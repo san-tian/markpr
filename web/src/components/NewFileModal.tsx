@@ -12,11 +12,21 @@ interface Props {
 }
 
 export const NewFileModal: React.FC<Props> = ({ baseBranch, onClose, onCreate }) => {
+  const [docType, setDocType] = useState<'md' | 'tex'>('md');
   const [path, setPath] = useState('plans/new-plan.md');
   const [title, setTitle] = useState('新文档标题');
   const [mode, setMode] = useState<'pr' | 'direct'>('pr');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  function switchDocType(next: 'md' | 'tex') {
+    setDocType(next);
+    if (next === 'tex' && path.endsWith('.md')) {
+      setPath(path.replace(/\.md$/i, '.tex'));
+    } else if (next === 'md' && path.endsWith('.tex')) {
+      setPath(path.replace(/\.tex$/i, '.md'));
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -28,7 +38,11 @@ export const NewFileModal: React.FC<Props> = ({ baseBranch, onClose, onCreate })
     }
     setCreating(true);
     try {
-      const initialContent = `# ${title.trim() || 'Untitled'}\n\n## 目标\n\n在这里撰写文档内容（建议每句话独立成行，便于 Git Diff 精准审阅）。\n`;
+      const safeTitle = title.trim() || 'Untitled';
+      const initialContent =
+        docType === 'tex' || /\.tex$/i.test(cleanPath)
+          ? `\\documentclass[10pt,twocolumn,letterpaper]{article}\n\\usepackage[margin=0.75in,columnsep=0.25in]{geometry}\n\\usepackage{amsmath,amssymb,graphicx,booktabs,hyperref}\n\n\\title{${safeTitle}}\n\\author{Anonymous}\n\\date{}\n\n\\begin{document}\n\\maketitle\n\n\\begin{abstract}\nAbstract text here.\n\\end{abstract}\n\n\\section{Introduction}\nStart writing your LaTeX paper here.\n\n\\end{document}\n`
+          : `# ${safeTitle}\n\n## 目标\n\n在这里撰写文档内容（建议每句话独立成行，便于 Git Diff 精准审阅）。\n`;
       await onCreate({ path: cleanPath, content: initialContent, mode });
     } catch (err) {
       setError(err instanceof Error ? err.message : '创建文档失败');
@@ -42,13 +56,31 @@ export const NewFileModal: React.FC<Props> = ({ baseBranch, onClose, onCreate })
       <form className="modal-card" onSubmit={handleSubmit}>
         <div className="modal-header">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <FilePlus2 size={16} /> 新建 Markdown 文档
+            <FilePlus2 size={16} /> 新建文档（Markdown / LaTeX）
           </span>
           <button type="button" className="btn btn-ghost btn-icon" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
         <div className="modal-body">
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${docType === 'md' ? 'btn-primary' : ''}`}
+              style={{ flex: 1 }}
+              onClick={() => switchDocType('md')}
+            >
+              Markdown (.md)
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${docType === 'tex' ? 'btn-primary' : ''}`}
+              style={{ flex: 1 }}
+              onClick={() => switchDocType('tex')}
+            >
+              LaTeX 论文 (.tex)
+            </button>
+          </div>
           <div>
             <label className="field-label">文档路径</label>
             <input

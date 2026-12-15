@@ -25,7 +25,15 @@ pub async fn serve_static(uri: Uri) -> Response {
 }
 
 fn asset_response(path: &str, bytes: Vec<u8>) -> Response {
-    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let content_type = if path.ends_with(".mjs") || path.ends_with(".js") {
+        "text/javascript; charset=utf-8".to_string()
+    } else if path.ends_with(".wasm") {
+        "application/wasm".to_string()
+    } else {
+        mime_guess::from_path(path)
+            .first_or_octet_stream()
+            .to_string()
+    };
     let cache = if path.starts_with("assets/") {
         "public, max-age=31536000, immutable"
     } else {
@@ -34,8 +42,8 @@ fn asset_response(path: &str, bytes: Vec<u8>) -> Response {
     (
         StatusCode::OK,
         [
-            (header::CONTENT_TYPE, mime.as_ref()),
-            (header::CACHE_CONTROL, cache),
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, cache.to_string()),
         ],
         bytes,
     )
