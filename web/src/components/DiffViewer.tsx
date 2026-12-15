@@ -6,6 +6,12 @@ import { isEnterSubmit } from '../utils/keyboard';
 
 interface Props {
   diff: DiffResult | null;
+  binaryMeta?: {
+    isBinary: boolean;
+    isImage: boolean;
+    oldImageUrl?: string | null;
+    newImageUrl?: string | null;
+  };
   titleLabel: string;
   theme: 'light' | 'dark';
   canAnnotatePr: boolean;
@@ -19,6 +25,7 @@ interface Props {
 
 export const DiffViewer: React.FC<Props> = ({
   diff,
+  binaryMeta,
   titleLabel,
   theme,
   canAnnotatePr,
@@ -129,9 +136,17 @@ export const DiffViewer: React.FC<Props> = ({
       <div className="diff-toolbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <strong style={{ fontSize: 13 }}>{titleLabel}</strong>
-          <span className="pill pill-accent">{changedBlockCount} 处改动</span>
-          <span className="pill pill-add">+{diff.stats.additions}</span>
-          <span className="pill pill-del">-{diff.stats.deletions}</span>
+          {binaryMeta?.isBinary ? (
+            <span className="pill pill-accent">
+              {binaryMeta.isImage ? '图片对比' : '二进制文件'}
+            </span>
+          ) : (
+            <>
+              <span className="pill pill-accent">{changedBlockCount} 处改动</span>
+              <span className="pill pill-add">+{diff.stats.additions}</span>
+              <span className="pill pill-del">-{diff.stats.deletions}</span>
+            </>
+          )}
 
           {prCommits && prCommits.length > 1 && onChangeBaseSha && (
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -158,46 +173,83 @@ export const DiffViewer: React.FC<Props> = ({
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          {viewMode === 'rendered' && (
-            <>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={onlyChangedSentences}
-                  onChange={(e) => setOnlyChangedSentences(e.target.checked)}
-                />
-                仅看改动句
-              </label>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={showUnchanged}
-                  onChange={(e) => setShowUnchanged(e.target.checked)}
-                />
-                显示未改段落
-              </label>
-            </>
-          )}
-          <div className="segmented">
-            <button
-              className={viewMode === 'rendered' ? 'active' : ''}
-              onClick={() => setViewMode('rendered')}
-            >
-              <Sparkles size={13} /> 句内修订 Diff
-            </button>
-            <button
-              className={viewMode === 'source' ? 'active' : ''}
-              onClick={() => setViewMode('source')}
-            >
-              <Code2 size={13} /> 经典 Git Diff
-            </button>
+        {!binaryMeta?.isBinary && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            {viewMode === 'rendered' && (
+              <>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={onlyChangedSentences}
+                    onChange={(e) => setOnlyChangedSentences(e.target.checked)}
+                  />
+                  仅看改动句
+                </label>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={showUnchanged}
+                    onChange={(e) => setShowUnchanged(e.target.checked)}
+                  />
+                  显示未改段落
+                </label>
+              </>
+            )}
+            <div className="segmented">
+              <button
+                className={viewMode === 'rendered' ? 'active' : ''}
+                onClick={() => setViewMode('rendered')}
+              >
+                <Sparkles size={13} /> 句内修订 Diff
+              </button>
+              <button
+                className={viewMode === 'source' ? 'active' : ''}
+                onClick={() => setViewMode('source')}
+              >
+                <Code2 size={13} /> 经典 Git Diff
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       <div className="doc-scroll">
-        {diff.stats.additions === 0 && diff.stats.deletions === 0 ? (
+        {binaryMeta?.isBinary ? (
+          binaryMeta.isImage ? (
+            <div className="image-diff-grid">
+              <div className="image-diff-card is-old">
+                <div className="image-diff-header">
+                  <span className="pill pill-del">修改前 (Base)</span>
+                </div>
+                <div className="image-diff-stage">
+                  {binaryMeta.oldImageUrl ? (
+                    <img src={binaryMeta.oldImageUrl} alt="修改前图片" />
+                  ) : (
+                    <span className="image-diff-empty">此前不存在（新增图片）</span>
+                  )}
+                </div>
+              </div>
+              <div className="image-diff-card is-new">
+                <div className="image-diff-header">
+                  <span className="pill pill-add">修改后 (PR HEAD)</span>
+                </div>
+                <div className="image-diff-stage">
+                  {binaryMeta.newImageUrl ? (
+                    <img src={binaryMeta.newImageUrl} alt="修改后图片" />
+                  ) : (
+                    <span className="image-diff-empty">图片已被删除</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="empty-state" style={{ height: 'auto' }}>
+              <FileDiff size={34} strokeWidth={1.5} />
+              <h2>二进制文件已更新</h2>
+              <p>该文件为非文本二进制资源，不显示源码逐行 Diff。</p>
+            </div>
+          )
+        ) : diff.stats.additions === 0 && diff.stats.deletions === 0 ? (
           <div className="empty-state" style={{ height: 'auto' }}>
             <h2>当前对比范围没有差异</h2>
             <p>两个版本的内容完全一致。</p>

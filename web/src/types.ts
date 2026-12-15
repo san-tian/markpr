@@ -195,6 +195,10 @@ export interface PullDiffResponse {
   old_content: string;
   new_content: string;
   is_latex?: boolean;
+  is_binary?: boolean;
+  is_image?: boolean;
+  old_image_url?: string | null;
+  new_image_url?: string | null;
   rendered_new: RenderedMarkdown;
   latex_toc?: TocEntry[] | null;
   diff: DiffResult;

@@ -338,7 +338,9 @@ export default function App() {
       setRoundBaseSha('');
       setSidebarTab('pulls');
       const preferred =
-        detail.files.find((f) => /\.(md|markdown)$/i.test(f.filename)) || detail.files[0];
+        detail.files.find((f) => /\.(tex|latex|md|markdown)$/i.test(f.filename)) ||
+        detail.files.find((f) => !/\.(png|jpe?g|gif|webp|bmp|svg|pdf|zip)$/i.test(f.filename)) ||
+        detail.files[0];
       if (preferred) {
         await openPrFile(selectedRepo, detail, preferred.filename);
       } else {
@@ -990,6 +992,16 @@ export default function App() {
           ) : (
             <DiffViewer
               diff={activeDiffResult}
+              binaryMeta={
+                !draftDiff && pullDiff?.is_binary
+                  ? {
+                      isBinary: true,
+                      isImage: Boolean(pullDiff.is_image),
+                      oldImageUrl: pullDiff.old_image_url,
+                      newImageUrl: pullDiff.new_image_url,
+                    }
+                  : undefined
+              }
               titleLabel={activeDiffTitle}
               theme={theme}
               canAnnotatePr={!!activePrDetail && !draftDiff}

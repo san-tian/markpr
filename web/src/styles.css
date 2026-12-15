@@ -981,6 +981,63 @@ a:hover {
   border: 1px solid var(--border);
 }
 
+.prose .diff-caption-badge {
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.image-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 16px;
+  max-width: 1120px;
+  margin: 0 auto;
+}
+
+.image-diff-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.image-diff-card.is-old {
+  border-top: 3px solid var(--del-text);
+}
+
+.image-diff-card.is-new {
+  border-top: 3px solid var(--add-text);
+}
+
+.image-diff-header {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.image-diff-stage {
+  padding: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+  background: #ffffff;
+}
+
+.image-diff-stage img {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 4px;
+}
+
+.image-diff-empty {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
 /* Source Diff Table */
 .source-diff-card {
   max-width: 1060px;

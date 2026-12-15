@@ -653,16 +653,57 @@ fn compute_rich_diff(
     out
 }
 
+fn replace_latex_cmd_balanced(s: &str, cmd: &str, open: &str, close: &str) -> String {
+    let mut out = s.to_string();
+    let mut search_from = 0;
+    while let Some(rel) = out[search_from..].find(cmd) {
+        let pos = search_from + rel;
+        let content_start = pos + cmd.len();
+        let mut depth = 1usize;
+        let mut end_pos = None;
+        for (i, ch) in out[content_start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end_pos = Some(content_start + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end_pos else {
+            break;
+        };
+        let inner = out[content_start..end].to_string();
+        let replacement = format!("{open}{inner}{close}");
+        out.replace_range(pos..=end, &replacement);
+        search_from = pos + open.len();
+    }
+    out
+}
+
 fn clean_latex_inline_text(s: &str) -> String {
-    s.replace("\\%", "%")
+    let mut out = s
+        .replace("\\%", "%")
         .replace("\\&", "&")
         .replace("\\_", "_")
         .replace("---", "—")
         .replace("--", "–")
         .replace('~', " ")
+        .replace("\\S", "§");
+
+    for cmd in ["\\citealt{", "\\citet{", "\\citep{", "\\cite{"] {
+        out = replace_latex_cmd_balanced(&out, cmd, "[", "]");
+    }
+    out = replace_latex_cmd_balanced(&out, "\\eqref{", "(", ")");
+    out = replace_latex_cmd_balanced(&out, "\\ref{", "[", "]");
+    out
 }
 
-/// Convert simple balanced LaTeX inline markup & `$...$` math into clean HTML after escaping.
+/// Convert balanced LaTeX inline markup & `$...$` math into clean HTML after escaping.
 fn format_latex_inline_html(escaped_html: &str) -> String {
     let mut s = escaped_html.to_string();
     for (cmd, open, close) in [
@@ -671,19 +712,7 @@ fn format_latex_inline_html(escaped_html: &str) -> String {
         ("\\textit{", "<em>", "</em>"),
         ("\\texttt{", "<code>", "</code>"),
     ] {
-        loop {
-            let Some(pos) = s.find(cmd) else { break };
-            let after = &s[pos + cmd.len()..];
-            let Some(end_rel) = after.find('}') else {
-                break;
-            };
-            let inner = &after[..end_rel];
-            if inner.contains('{') {
-                break;
-            }
-            let replaced = format!("{open}{inner}{close}");
-            s.replace_range(pos..pos + cmd.len() + end_rel + 1, &replaced);
-        }
+        s = replace_latex_cmd_balanced(&s, cmd, open, close);
     }
 
     // Convert simple inline `$...$` math (not containing HTML tags) into KaTeX spans
@@ -691,7 +720,11 @@ fn format_latex_inline_html(escaped_html: &str) -> String {
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'$' && (i == 0 || bytes[i - 1] != b'\\') && i + 1 < bytes.len() && bytes[i + 1] != b'$' {
+        if bytes[i] == b'$'
+            && (i == 0 || bytes[i - 1] != b'\\')
+            && i + 1 < bytes.len()
+            && bytes[i + 1] != b'$'
+        {
             if let Some(rel_end) = s[i + 1..].find('$') {
                 let expr = &s[i + 1..i + 1 + rel_end];
                 if !expr.is_empty() && !expr.contains('<') && !expr.contains('\n') {
@@ -709,6 +742,98 @@ fn format_latex_inline_html(escaped_html: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+/// Coalesce choppy edits separated only by whitespace or non-sentence punctuation
+/// so phrase rewrites render as a single `old phrase → new phrase` instead of word-by-word noise.
+fn coalesce_semantic_changes<'a>(raw: Vec<(ChangeTag, &'a str)>) -> Vec<(ChangeTag, String)> {
+    // Step 1: merge consecutive entries with identical ChangeTag
+    let mut ops: Vec<(ChangeTag, String)> = Vec::new();
+    for (tag, val) in raw {
+        if let Some(last) = ops.last_mut() {
+            if last.0 == tag {
+                last.1.push_str(val);
+                continue;
+            }
+        }
+        ops.push((tag, val.to_string()));
+    }
+
+    // Step 2: repeatedly absorb glue-only Equal runs sitting between two edits
+    let is_glue_equal = |text: &str| -> bool {
+        if text.is_empty() {
+            return true;
+        }
+        // Never merge across sentence boundaries
+        if text.contains('.') || text.contains('?') || text.contains('!')
+            || text.contains('。') || text.contains('？') || text.contains('！')
+        {
+            return false;
+        }
+        // Absorb whitespace-only or short punctuation-only glue (e.g. " ", ", ", "/")
+        text.chars()
+            .all(|c| c.is_whitespace() || matches!(c, ',' | ';' | ':' | '/' | '-' | '–'))
+            && text.chars().count() <= 4
+    };
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let mut next: Vec<(ChangeTag, String)> = Vec::with_capacity(ops.len());
+        let mut i = 0;
+        while i < ops.len() {
+            if i + 2 < ops.len()
+                && ops[i].0 != ChangeTag::Equal
+                && ops[i + 1].0 == ChangeTag::Equal
+                && ops[i + 2].0 != ChangeTag::Equal
+                && is_glue_equal(&ops[i + 1].1)
+            {
+                // Push ops[i], then duplicate glue into both Delete & Insert so both phrases stay whole
+                let glue = ops[i + 1].1.clone();
+                next.push(ops[i].clone());
+                next.push((ChangeTag::Delete, glue.clone()));
+                next.push((ChangeTag::Insert, glue));
+                next.push(ops[i + 2].clone());
+                i += 3;
+                changed = true;
+            } else {
+                next.push(ops[i].clone());
+                i += 1;
+            }
+        }
+        // Re-group adjacent deletes and inserts cleanly
+        let mut compacted: Vec<(ChangeTag, String)> = Vec::new();
+        let mut del_acc = String::new();
+        let mut ins_acc = String::new();
+        let flush_pair = |out: &mut Vec<(ChangeTag, String)>, d: &mut String, n: &mut String| {
+            if !d.is_empty() {
+                out.push((ChangeTag::Delete, std::mem::take(d)));
+            }
+            if !n.is_empty() {
+                out.push((ChangeTag::Insert, std::mem::take(n)));
+            }
+        };
+        for (t, v) in next {
+            match t {
+                ChangeTag::Equal => {
+                    flush_pair(&mut compacted, &mut del_acc, &mut ins_acc);
+                    if let Some(last) = compacted.last_mut() {
+                        if last.0 == ChangeTag::Equal {
+                            last.1.push_str(&v);
+                            continue;
+                        }
+                    }
+                    compacted.push((ChangeTag::Equal, v));
+                }
+                ChangeTag::Delete => del_acc.push_str(&v),
+                ChangeTag::Insert => ins_acc.push_str(&v),
+            }
+        }
+        flush_pair(&mut compacted, &mut del_acc, &mut ins_acc);
+        ops = compacted;
+    }
+
+    ops
 }
 
 /// Produce a clean inline Track-Changes HTML diff (`old → new` right inside each sentence)
@@ -783,19 +908,23 @@ fn render_word_diff_block(old: &str, new: &str, is_latex: bool) -> String {
         ins.clear();
     };
 
-    for change in diff.iter_all_changes() {
-        match change.tag() {
+    let raw_changes: Vec<(ChangeTag, &str)> = diff
+        .iter_all_changes()
+        .map(|c| (c.tag(), c.value()))
+        .collect();
+    let coalesced = coalesce_semantic_changes(raw_changes);
+
+    for (tag, value) in coalesced {
+        match tag {
             ChangeTag::Equal => {
                 flush(&mut inner, &mut del_buf, &mut ins_buf);
-                let val = change.value();
-                // Avoid double space right after flushed trailing space
-                if val == " " && inner.ends_with(' ') {
+                if value == " " && inner.ends_with(' ') {
                     continue;
                 }
-                inner.push_str(&escape_html(val));
+                inner.push_str(&escape_html(&value));
             }
-            ChangeTag::Delete => del_buf.push_str(change.value()),
-            ChangeTag::Insert => ins_buf.push_str(change.value()),
+            ChangeTag::Delete => del_buf.push_str(&value),
+            ChangeTag::Insert => ins_buf.push_str(&value),
         }
     }
     flush(&mut inner, &mut del_buf, &mut ins_buf);
@@ -915,8 +1044,16 @@ fn detect_latex_block_wrapper<'a>(
     old: &'a str,
     new: &'a str,
 ) -> (&'static str, &'static str, &'a str, &'a str) {
-    let nt = new.trim_start();
-    let ot = old.trim_start();
+    let nt = new.trim();
+    let ot = old.trim();
+    if nt.starts_with("\\caption{") && nt.ends_with('}') && ot.starts_with("\\caption{") && ot.ends_with('}') {
+        return (
+            "<p class=\"diff-caption\"><span class=\"pill diff-caption-badge\">图注</span> ",
+            "</p>",
+            &ot["\\caption{".len()..ot.len() - 1],
+            &nt["\\caption{".len()..nt.len() - 1],
+        );
+    }
     if nt.starts_with("\\item") {
         return (
             "<ul class=\"diff-list\"><li>",
@@ -1070,5 +1207,18 @@ mod tests {
         assert!(mods[0].html.contains("diff-sent is-unchanged"));
         assert!(mods[0].html.contains("<strong>TwinVLA</strong>"));
         assert!(mods[0].html.contains("21.6%–50.7%"));
+    }
+
+    #[test]
+    fn coalesces_multi_word_rewrites_and_unwraps_latex_caption_and_nested_bold() {
+        let old = "\\caption{\\textbf{Serial GPU underutilization.} (b) TwinVLA shifts serving to a lower-latency frontier than sequential engines.}\n";
+        let new = "\\caption{\\textbf{Serial GPU underutilization.} (b) Mean reaction latency versus sustained refresh rate.}\n";
+        let res = compute_diff_with_options(old, new, None, true);
+        let html = &res.rich_blocks[0].html;
+        assert!(!html.contains("\\caption{"));
+        assert!(!html.contains("\\textbf{"));
+        assert!(html.contains("<strong>Serial GPU underutilization.</strong>"));
+        // Should coalesce into a single replacement arrow, not 6 choppy arrows
+        assert_eq!(html.matches("diff-arrow").count(), 1);
     }
 }

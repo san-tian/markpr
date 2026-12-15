@@ -655,6 +655,27 @@ struct PullDiffQuery {
     head_sha: Option<String>,
 }
 
+fn is_image_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+fn is_binary_path(path: &str) -> bool {
+    if is_image_path(path) {
+        return true;
+    }
+    let lower = path.to_ascii_lowercase();
+    [
+        ".pdf", ".zip", ".gz", ".tar", ".tgz", ".bz2", ".xz", ".7z", ".woff", ".woff2", ".ttf",
+        ".otf", ".ico", ".mp4", ".mov", ".webm", ".wav", ".mp3", ".wasm", ".bin", ".exe", ".so",
+        ".dylib", ".pt", ".pth", ".safetensors",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
 async fn get_pull_file_diff(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -673,17 +694,58 @@ async fn get_pull_file_diff(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| pr.head.sha.clone());
 
-    let old_content = match client.get_file(&owner, &repo, &q.path, Some(&base_ref)).await {
-        Ok(f) => f.content,
-        Err(AppError::NotFound(_)) => String::new(),
+    let is_image = is_image_path(&q.path);
+    let binary_by_ext = is_binary_path(&q.path);
+
+    let (old_content, old_exists) = match client.get_file(&owner, &repo, &q.path, Some(&base_ref)).await {
+        Ok(f) => (f.content, true),
+        Err(AppError::NotFound(_)) => (String::new(), false),
         Err(e) => return Err(e),
     };
-    let (new_content, new_sha) =
+    let (new_content, new_sha, new_exists) =
         match client.get_file(&owner, &repo, &q.path, Some(&head_ref)).await {
-            Ok(f) => (f.content, f.sha),
-            Err(AppError::NotFound(_)) => (String::new(), String::new()),
+            Ok(f) => (f.content, f.sha, true),
+            Err(AppError::NotFound(_)) => (String::new(), String::new(), false),
             Err(e) => return Err(e),
         };
+
+    let is_binary = binary_by_ext || old_content.contains('\0') || new_content.contains('\0');
+    if is_binary {
+        let encoded_path = q.path.trim_start_matches('/');
+        let old_image_url = if is_image && old_exists {
+            Some(format!(
+                "/api/repos/{}/{}/raw/{}?ref={}",
+                owner, repo, encoded_path, base_ref
+            ))
+        } else {
+            None
+        };
+        let new_image_url = if is_image && new_exists {
+            Some(format!(
+                "/api/repos/{}/{}/raw/{}?ref={}",
+                owner, repo, encoded_path, head_ref
+            ))
+        } else {
+            None
+        };
+        return Ok(Json(json!({
+            "path": q.path,
+            "base_ref": base_ref,
+            "head_ref": head_ref,
+            "head_branch": pr.head.git_ref,
+            "new_sha": new_sha,
+            "old_content": "",
+            "new_content": "",
+            "is_latex": false,
+            "is_binary": true,
+            "is_image": is_image,
+            "old_image_url": old_image_url,
+            "new_image_url": new_image_url,
+            "rendered_new": { "html": "", "toc": [], "line_count": 0 },
+            "latex_toc": null,
+            "diff": { "stats": { "additions": 0, "deletions": 0 }, "hunks": [], "rich_blocks": [] },
+        })));
+    }
 
     let img_base = ImageBase {
         owner,
@@ -709,6 +771,8 @@ async fn get_pull_file_diff(
         "old_content": old_content,
         "new_content": new_content,
         "is_latex": is_latex,
+        "is_binary": false,
+        "is_image": false,
         "rendered_new": rendered_new,
         "latex_toc": latex_toc,
         "diff": diff,
