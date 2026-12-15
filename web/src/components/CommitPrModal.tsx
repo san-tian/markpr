@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
 import { GitBranch, GitPullRequest, Loader2, X } from 'lucide-react';
-import type { GiteaPullRequest } from '../types';
+import type { GiteaBranch, GiteaPullRequest } from '../types';
 
 interface Props {
   filePath: string;
-  baseBranch: string;
+  defaultBranch: string;
+  branches: GiteaBranch[];
   activePr: GiteaPullRequest | null;
+  initialMode: 'pr' | 'direct';
   onClose: () => void;
   onConfirm: (opts: {
     mode: 'pr' | 'direct';
+    directBranch: string;
     message: string;
     prTitle: string;
     prBody: string;
@@ -18,12 +21,15 @@ interface Props {
 
 export const CommitPrModal: React.FC<Props> = ({
   filePath,
-  baseBranch,
+  defaultBranch,
+  branches,
   activePr,
+  initialMode,
   onClose,
   onConfirm,
 }) => {
-  const [mode, setMode] = useState<'pr' | 'direct'>('pr');
+  const [mode, setMode] = useState<'pr' | 'direct'>(initialMode);
+  const [directBranch, setDirectBranch] = useState<string>(defaultBranch || 'main');
   const [message, setMessage] = useState(`docs: revise ${filePath}`);
   const [prTitle, setPrTitle] = useState(`docs: update ${filePath}`);
   const [prBody, setPrBody] = useState('');
@@ -31,12 +37,16 @@ export const CommitPrModal: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const branchOptions = branches.some((b) => b.name === directBranch)
+    ? branches.map((b) => b.name)
+    : [directBranch, ...branches.map((b) => b.name)];
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     setSaving(true);
     try {
-      await onConfirm({ mode, message, prTitle, prBody, prDraft });
+      await onConfirm({ mode, directBranch, message, prTitle, prBody, prDraft });
     } catch (err) {
       setError(err instanceof Error ? err.message : '提交失败');
     } finally {
@@ -49,7 +59,8 @@ export const CommitPrModal: React.FC<Props> = ({
       <form className="modal-card" onSubmit={handleSubmit}>
         <div className="modal-header">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <GitPullRequest size={16} /> 保存并提交到 Gitea
+            {mode === 'pr' ? <GitPullRequest size={16} /> : <GitBranch size={16} />}
+            保存并提交到 Gitea
           </span>
           <button type="button" className="btn btn-ghost btn-icon" onClick={onClose}>
             <X size={16} />
@@ -69,7 +80,7 @@ export const CommitPrModal: React.FC<Props> = ({
               onClick={() => setMode('pr')}
             >
               <GitPullRequest size={14} />
-              {activePr ? `追加到 PR #${activePr.number}` : '新建分支并提交 PR（推荐）'}
+              {activePr ? `追加到 PR #${activePr.number}` : '创建 PR'}
             </button>
             <button
               type="button"
@@ -77,9 +88,26 @@ export const CommitPrModal: React.FC<Props> = ({
               style={{ flex: 1 }}
               onClick={() => setMode('direct')}
             >
-              <GitBranch size={14} /> 直接提交到 {activePr ? activePr.head.ref : baseBranch}
+              <GitBranch size={14} /> 直接推到 {directBranch}
             </button>
           </div>
+
+          {mode === 'direct' && (
+            <div>
+              <label className="field-label">目标分支</label>
+              <select
+                className="select-input"
+                value={directBranch}
+                onChange={(e) => setDirectBranch(e.target.value)}
+              >
+                {branchOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}{name === defaultBranch ? ' (默认主分支)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div>
             <label className="field-label">Commit Message</label>
@@ -107,7 +135,7 @@ export const CommitPrModal: React.FC<Props> = ({
                 <textarea
                   className="textarea-input"
                   rows={3}
-                  placeholder="说明本轮修改重点，便于自己复盘或让 Agent 承接..."
+                  placeholder="说明本轮修改重点，便于复盘或让 Agent 承接..."
                   value={prBody}
                   onChange={(e) => setPrBody(e.target.value)}
                 />
@@ -136,7 +164,13 @@ export const CommitPrModal: React.FC<Props> = ({
           </button>
           <button type="submit" className="btn btn-primary" disabled={saving}>
             {saving && <Loader2 size={14} />}
-            {saving ? '正在写入 Gitea...' : mode === 'pr' ? '提交并落到 PR' : '直接提交'}
+            {saving
+              ? '正在写入 Gitea...'
+              : mode === 'pr'
+                ? activePr
+                  ? `提交到 PR #${activePr.number}`
+                  : '新建分支并创建 PR'
+                : `直接推到 ${directBranch}`}
           </button>
         </div>
       </form>

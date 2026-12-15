@@ -112,7 +112,7 @@ export default function App() {
   const [railTab, setRailTab] = useState<RailTab>('staging');
 
   // Modals & toast
-  const [showCommitModal, setShowCommitModal] = useState(false);
+  const [commitModalMode, setCommitModalMode] = useState<'pr' | 'direct' | null>(null);
   const [showNewFileModal, setShowNewFileModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -372,18 +372,25 @@ export default function App() {
 
   const handleSaveCommit = async (opts: {
     mode: 'pr' | 'direct';
+    directBranch: string;
     message: string;
     prTitle: string;
     prBody: string;
     prDraft: boolean;
   }) => {
     if (!selectedRepo || !activeFilePath || !fileData) return;
+    const targetBranch =
+      opts.mode === 'direct'
+        ? opts.directBranch
+        : activePrDetail
+          ? activePrDetail.pr.head.ref
+          : currentBranch;
     const res = await api.saveFile(conn, selectedRepo.owner.login, selectedRepo.name, {
       path: activeFilePath,
       content: editorText,
       sha: fileData.file.sha || undefined,
       base_branch: activePrDetail ? activePrDetail.pr.base.ref : currentBranch,
-      target_branch: activePrDetail ? activePrDetail.pr.head.ref : currentBranch,
+      target_branch: targetBranch,
       mode: opts.mode,
       message: opts.message,
       pr_title: opts.prTitle,
@@ -392,16 +399,19 @@ export default function App() {
     });
 
     localStorage.removeItem(draftStorageKey(selectedRepo.full_name, activeRef, activeFilePath));
-    setShowCommitModal(false);
+    setCommitModalMode(null);
     setDraftDiff(null);
 
-    await loadRepoData(conn, selectedRepo, currentBranch);
+    const nextBranch = opts.mode === 'direct' ? res.branch : currentBranch;
+    await loadRepoData(conn, selectedRepo, nextBranch);
 
     if (res.pr) {
       notify(`已提交并落到 Gitea PR #${res.pr.number}`);
       await handleSelectPr(res.pr);
     } else {
-      notify(`已直接提交到分支 ${res.branch}`);
+      setActivePrDetail(null);
+      setPullDiff(null);
+      notify(`已直接推送到分支 ${res.branch}`);
       await openFile(selectedRepo, activeFilePath, res.branch);
       setMode('read');
     }
@@ -703,8 +713,8 @@ export default function App() {
 
         <div className="topbar-right">
           {isDirty && (
-            <button className="btn btn-primary btn-sm" onClick={() => setShowCommitModal(true)}>
-              <Save size={13} /> 提交到 PR
+            <button className="btn btn-primary btn-sm" onClick={() => setCommitModalMode('pr')}>
+              <Save size={13} /> 保存 / 提交
             </button>
           )}
           {fileData?.file.html_url && (
@@ -880,6 +890,8 @@ export default function App() {
               originalValue={fileData.file.content}
               theme={theme}
               jumpToLine={jumpToLine}
+              defaultBranch={selectedRepo?.default_branch || 'main'}
+              activePrNumber={activePrDetail?.pr.number}
               imageContext={
                 selectedRepo && activeFilePath
                   ? {
@@ -891,7 +903,7 @@ export default function App() {
                   : undefined
               }
               onChange={handleEditorChange}
-              onOpenCommitModal={() => setShowCommitModal(true)}
+              onOpenCommitModal={(m) => setCommitModalMode(m)}
               onOpenDraftDiff={() => void handleOpenDraftDiff()}
               onDiscardDraft={() => {
                 if (!selectedRepo || !activeFilePath) return;
@@ -1017,12 +1029,14 @@ export default function App() {
         />
       )}
 
-      {showCommitModal && activeFilePath && (
+      {commitModalMode && activeFilePath && (
         <CommitPrModal
           filePath={activeFilePath}
-          baseBranch={activePrDetail ? activePrDetail.pr.base.ref : currentBranch}
+          defaultBranch={selectedRepo?.default_branch || currentBranch || 'main'}
+          branches={branches}
           activePr={activePrDetail?.pr ?? null}
-          onClose={() => setShowCommitModal(false)}
+          initialMode={commitModalMode}
+          onClose={() => setCommitModalMode(null)}
           onConfirm={handleSaveCommit}
         />
       )}

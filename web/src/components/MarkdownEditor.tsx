@@ -7,7 +7,7 @@ import { searchKeymap } from '@codemirror/search';
 import { EditorState } from '@codemirror/state';
 import { EditorView, drawSelection, highlightActiveLine, keymap, lineNumbers } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
-import { Columns2, GitCompareArrows, RotateCcw, Save, Square } from 'lucide-react';
+import { Columns2, GitBranch, GitCompareArrows, GitPullRequest, RotateCcw, Square } from 'lucide-react';
 import { api } from '../api';
 import { hydrateRenderedMarkdown } from '../renderHydrate';
 
@@ -16,9 +16,11 @@ interface Props {
   originalValue: string;
   theme: 'light' | 'dark';
   jumpToLine: number | null;
+  defaultBranch: string;
+  activePrNumber?: number;
   imageContext?: { owner: string; repo: string; path: string; ref: string };
   onChange: (next: string) => void;
-  onOpenCommitModal: () => void;
+  onOpenCommitModal: (mode: 'pr' | 'direct') => void;
   onOpenDraftDiff: () => void;
   onDiscardDraft: () => void;
 }
@@ -41,6 +43,8 @@ export const MarkdownEditor: React.FC<Props> = ({
   originalValue,
   theme,
   jumpToLine,
+  defaultBranch,
+  activePrNumber,
   imageContext,
   onChange,
   onOpenCommitModal,
@@ -101,7 +105,7 @@ export const MarkdownEditor: React.FC<Props> = ({
           {
             key: 'Mod-s',
             run: () => {
-              onSaveRef.current();
+              onSaveRef.current('pr');
               return true;
             },
           },
@@ -205,11 +209,19 @@ export const MarkdownEditor: React.FC<Props> = ({
             </>
           )}
           <button
+            className="btn btn-sm"
+            onClick={() => onOpenCommitModal('direct')}
+            disabled={!isDirty}
+            title={`直接提交到 ${defaultBranch} 分支`}
+          >
+            <GitBranch size={13} /> 直接推到 {defaultBranch}
+          </button>
+          <button
             className="btn btn-sm btn-primary"
-            onClick={onOpenCommitModal}
+            onClick={() => onOpenCommitModal('pr')}
             disabled={!isDirty}
           >
-            <Save size={13} /> 提交到 Gitea PR (⌘S)
+            <GitPullRequest size={13} /> {activePrNumber ? `提交到 PR #${activePrNumber}` : '创建 PR (⌘S)'}
           </button>
         </div>
       </div>

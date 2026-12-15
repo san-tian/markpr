@@ -384,6 +384,13 @@ async fn save_file(
             .target_branch
             .filter(|b| !b.is_empty())
             .unwrap_or_else(|| req.base_branch.clone());
+        // Always resolve the latest blob SHA on the target branch so direct push to main
+        // succeeds even if the editor was opened from a PR or another branch.
+        let target_sha = match client.get_file(&owner, &repo, path, Some(&branch)).await {
+            Ok(f) => Some(f.sha),
+            Err(AppError::NotFound(_)) => None,
+            Err(_) => req.sha.clone(),
+        };
         let commit = client
             .commit_file(
                 &owner,
@@ -391,7 +398,7 @@ async fn save_file(
                 path,
                 &req.content,
                 &message,
-                req.sha.as_deref(),
+                target_sha.as_deref(),
                 &branch,
                 None,
             )
