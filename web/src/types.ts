@@ -216,12 +216,20 @@ export interface AnnotationsResponse {
   agent_prompt: string;
 }
 
+export interface HighlightRect {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
 export interface SelectionDraft {
   lineStart: number;
   lineEnd: number;
   quote: string;
   prefix: string;
   suffix: string;
-  rect: { top: number; left: number; width: number };
+  rect: { top: number; bottom: number; left: number; width: number };
+  highlights?: HighlightRect[];
   onOldLine?: boolean;
 }

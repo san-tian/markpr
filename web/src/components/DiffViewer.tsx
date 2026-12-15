@@ -57,7 +57,7 @@ export const DiffViewer: React.FC<Props> = ({
           quote: activeCommentTarget.quote,
           prefix: '',
           suffix: '',
-          rect: { top: 0, left: 0, width: 0 },
+          rect: { top: 0, bottom: 0, left: 0, width: 0 },
           onOldLine: activeCommentTarget.onOldLine,
         },
         commentBody.trim(),

@@ -30,6 +30,6 @@ urlencoding = "2"
 tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
-lto = true
+lto = "thin"
 codegen-units = 1
 strip = true
