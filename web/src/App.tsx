@@ -4,7 +4,9 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  Columns2,
   ExternalLink,
+  Eye,
   FileDiff,
   GitMerge,
   GitPullRequest,
@@ -99,6 +101,7 @@ export default function App() {
   const [activePrDetail, setActivePrDetail] = useState<PullDetailResponse | null>(null);
   const [pullDiff, setPullDiff] = useState<PullDiffResponse | null>(null);
   const [roundBaseSha, setRoundBaseSha] = useState<string>('');
+  const [prSplitPreview, setPrSplitPreview] = useState(false);
 
   // Active document state
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
@@ -259,7 +262,13 @@ export default function App() {
   );
 
   const openPrFile = useCallback(
-    async (repo: GiteaRepo, prDetail: PullDetailResponse, path: string, customBaseSha?: string) => {
+    async (
+      repo: GiteaRepo,
+      prDetail: PullDetailResponse,
+      path: string,
+      customBaseSha?: string,
+      preserveMode?: boolean,
+    ) => {
       try {
         const diffRes = await api.getPullFileDiff(
           conn,
@@ -289,7 +298,9 @@ export default function App() {
           draftStorageKey(repo.full_name, diffRes.head_branch, path),
         );
         setEditorText(savedDraft ?? diffRes.new_content);
-        setMode('diff');
+        if (!preserveMode) {
+          setMode('diff');
+        }
         await loadAnnotations(repo, path, prDetail.pr.number, diffRes.head_ref);
       } catch (err) {
         notify(err instanceof Error ? err.message : '加载 PR 文件 Diff 失败');
@@ -336,6 +347,7 @@ export default function App() {
       );
       setActivePrDetail(detail);
       setRoundBaseSha('');
+      setPrSplitPreview(false);
       setSidebarTab('pulls');
       const preferred =
         detail.files.find((f) => /\.(tex|latex|md|markdown)$/i.test(f.filename)) ||
@@ -803,11 +815,12 @@ export default function App() {
             onSelectPr={(pr) => void handleSelectPr(pr)}
             onSelectPrFile={(p) => {
               if (!selectedRepo || !activePrDetail) return;
-              void openPrFile(selectedRepo, activePrDetail, p, roundBaseSha);
+              void openPrFile(selectedRepo, activePrDetail, p, roundBaseSha, true);
             }}
             onExitPr={() => {
               setActivePrDetail(null);
               setPullDiff(null);
+              setPrSplitPreview(false);
               setMode('read');
               if (selectedRepo && activeFilePath) {
                 void openFile(selectedRepo, activeFilePath, currentBranch);
@@ -866,6 +879,37 @@ export default function App() {
                 </span>
               </div>
               <div className="pr-banner-actions">
+                <div className="segmented" title="切换 PR 审阅视图">
+                  <button
+                    className={mode === 'diff' && !prSplitPreview ? 'active' : ''}
+                    onClick={() => {
+                      setPrSplitPreview(false);
+                      setMode('diff');
+                    }}
+                  >
+                    <FileDiff size={12} /> 改动 Diff
+                  </button>
+                  <button
+                    className={mode === 'read' ? 'active' : ''}
+                    onClick={() => {
+                      setPrSplitPreview(false);
+                      setMode('read');
+                    }}
+                    title="查看此 PR 修改后的完整渲染版 / 编译 PDF"
+                  >
+                    <Eye size={12} /> 改后完整预览
+                  </button>
+                  <button
+                    className={mode === 'diff' && prSplitPreview ? 'active' : ''}
+                    onClick={() => {
+                      setPrSplitPreview(true);
+                      setMode('diff');
+                    }}
+                    title="左侧看句内修订 Diff，右侧同步看改后完整预览"
+                  >
+                    <Columns2 size={12} /> Diff + 预览
+                  </button>
+                </div>
                 <button
                   className="btn btn-sm"
                   onClick={() => void handlePrVerdict('REQUEST_CHANGES')}
@@ -902,7 +946,18 @@ export default function App() {
               )}
             </div>
           ) : mode === 'read' && fileData ? (
-            fileData.is_latex && selectedRepo && activeFilePath ? (
+            pullDiff?.is_image && pullDiff.new_image_url ? (
+              <div className="doc-scroll">
+                <div className="image-diff-card is-new" style={{ maxWidth: 920, margin: '0 auto' }}>
+                  <div className="image-diff-header">
+                    <span className="pill pill-add">修改后完整图片 ({activeRef})</span>
+                  </div>
+                  <div className="image-diff-stage">
+                    <img src={pullDiff.new_image_url} alt={activeFilePath || 'preview'} />
+                  </div>
+                </div>
+              </div>
+            ) : fileData.is_latex && selectedRepo && activeFilePath ? (
               <LatexReader
                 conn={conn}
                 owner={selectedRepo.owner.login}
@@ -990,33 +1045,115 @@ export default function App() {
               }}
             />
           ) : (
-            <DiffViewer
-              diff={activeDiffResult}
-              binaryMeta={
-                !draftDiff && pullDiff?.is_binary
-                  ? {
-                      isBinary: true,
-                      isImage: Boolean(pullDiff.is_image),
-                      oldImageUrl: pullDiff.old_image_url,
-                      newImageUrl: pullDiff.new_image_url,
+            <div className={activePrDetail && prSplitPreview && !draftDiff ? 'pr-split-workspace' : 'pr-single-workspace'}>
+              <div className={activePrDetail && prSplitPreview && !draftDiff ? 'pr-split-diff-pane' : 'pr-single-pane'}>
+                <DiffViewer
+                  diff={activeDiffResult}
+                  binaryMeta={
+                    !draftDiff && pullDiff?.is_binary
+                      ? {
+                          isBinary: true,
+                          isImage: Boolean(pullDiff.is_image),
+                          oldImageUrl: pullDiff.old_image_url,
+                          newImageUrl: pullDiff.new_image_url,
+                        }
+                      : undefined
+                  }
+                  titleLabel={activeDiffTitle}
+                  theme={theme}
+                  canAnnotatePr={!!activePrDetail && !draftDiff}
+                  prCommits={activePrDetail?.commits}
+                  lastReviewedCommit={activePrDetail?.last_reviewed_commit}
+                  selectedBaseSha={roundBaseSha}
+                  onChangeBaseSha={(sha) => {
+                    setRoundBaseSha(sha);
+                    if (selectedRepo && activePrDetail && activeFilePath) {
+                      void openPrFile(selectedRepo, activePrDetail, activeFilePath, sha, true);
                     }
-                  : undefined
-              }
-              titleLabel={activeDiffTitle}
-              theme={theme}
-              canAnnotatePr={!!activePrDetail && !draftDiff}
-              prCommits={activePrDetail?.commits}
-              lastReviewedCommit={activePrDetail?.last_reviewed_commit}
-              selectedBaseSha={roundBaseSha}
-              onChangeBaseSha={(sha) => {
-                setRoundBaseSha(sha);
-                if (selectedRepo && activePrDetail && activeFilePath) {
-                  void openPrFile(selectedRepo, activePrDetail, activeFilePath, sha);
-                }
-              }}
-              onAnnotatePr={handleSubmitPrAnnotation}
-              onStageAnnotation={handleStageAnnotation}
-            />
+                  }}
+                  onJumpToPreview={
+                    activePrDetail && fileData && !pullDiff?.is_binary
+                      ? (line, section) => {
+                          if (!prSplitPreview) {
+                            setMode('read');
+                          }
+                          setFocusedLine(null);
+                          window.setTimeout(() => setFocusedLine(line), 40);
+                          if (section) {
+                            setFocusedHeading({ text: section, nonce: Date.now() });
+                          }
+                        }
+                      : undefined
+                  }
+                  onAnnotatePr={handleSubmitPrAnnotation}
+                  onStageAnnotation={handleStageAnnotation}
+                />
+              </div>
+
+              {activePrDetail && prSplitPreview && !draftDiff && fileData && (
+                <div className="pr-split-preview-pane">
+                  <div className="pr-split-preview-bar">
+                    <span className="pill pill-add">改后完整预览</span>
+                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      分支 <code>{activePrDetail.pr.head.ref}</code>
+                    </span>
+                  </div>
+                  <div className="pr-split-preview-body">
+                    {pullDiff?.is_image && pullDiff.new_image_url ? (
+                      <div className="doc-scroll">
+                        <div className="image-diff-card is-new" style={{ maxWidth: 820, margin: '0 auto' }}>
+                          <div className="image-diff-stage">
+                            <img src={pullDiff.new_image_url} alt={activeFilePath || 'preview'} />
+                          </div>
+                        </div>
+                      </div>
+                    ) : fileData.is_latex && selectedRepo && activeFilePath ? (
+                      <LatexReader
+                        conn={conn}
+                        owner={selectedRepo.owner.login}
+                        repo={selectedRepo.name}
+                        filePath={activeFilePath}
+                        gitRef={activeRef}
+                        rawContent={fileData.file.content}
+                        latexAvailable={Boolean(serverConfig?.latex_available)}
+                        annotations={annotations}
+                        stagedAnnotations={stagedAnnotations}
+                        focusedLine={focusedLine}
+                        focusedHeading={focusedHeading}
+                        onJumpToEdit={(line) => {
+                          setJumpToLine(line);
+                          setMode('edit');
+                        }}
+                        onStageAnnotation={handleStageAnnotation}
+                        onNotify={notify}
+                      />
+                    ) : fileData.is_markdown && fileData.rendered ? (
+                      <MarkdownReader
+                        html={fileData.rendered.html}
+                        rawContent={fileData.file.content}
+                        theme={theme}
+                        annotations={annotations}
+                        stagedAnnotations={stagedAnnotations}
+                        focusedLine={focusedLine}
+                        onJumpToEdit={(line) => {
+                          setJumpToLine(line);
+                          setMode('edit');
+                        }}
+                        onStageAnnotation={handleStageAnnotation}
+                      />
+                    ) : (
+                      <div className="doc-scroll">
+                        <article className="doc-paper">
+                          <pre className="code-block" style={{ margin: 0 }}>
+                            <code>{fileData.file.content}</code>
+                          </pre>
+                        </article>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </main>
 

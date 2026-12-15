@@ -1130,13 +1130,39 @@ fn strip_list_marker(s: &str) -> &str {
     s
 }
 
-/// Tokenize text so Latin words stay grouped while CJK characters diff individually.
+/// Tokenize text so inline `$...$` math stays atomic, Latin words stay grouped,
+/// and CJK characters diff individually.
 fn tokenize_for_diff(s: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
     let mut start: Option<usize> = None;
     let mut in_word = false;
+    let bytes = s.as_bytes();
+    let mut i = 0;
 
-    for (idx, ch) in s.char_indices() {
+    while i < bytes.len() {
+        // Keep simple inline `$...$` math expressions as a single atomic token
+        if bytes[i] == b'$'
+            && (i == 0 || bytes[i - 1] != b'\\')
+            && i + 1 < bytes.len()
+            && bytes[i + 1] != b'$'
+        {
+            if let Some(rel_end) = s[i + 1..].find('$') {
+                let expr = &s[i + 1..i + 1 + rel_end];
+                if !expr.is_empty() && !expr.contains('\n') && rel_end <= 64 {
+                    if let Some(st) = start.take() {
+                        tokens.push(&s[st..i]);
+                    }
+                    in_word = false;
+                    let end = i + rel_end + 2;
+                    tokens.push(&s[i..end]);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+
+        let ch = s[i..].chars().next().unwrap();
+        let next_i = i + ch.len_utf8();
         let is_cjk = ('\u{4e00}'..='\u{9fff}').contains(&ch)
             || ('\u{3000}'..='\u{303f}').contains(&ch)
             || ('\u{ff00}'..='\u{ffef}').contains(&ch);
@@ -1144,25 +1170,26 @@ fn tokenize_for_diff(s: &str) -> Vec<&str> {
 
         if is_cjk {
             if let Some(st) = start.take() {
-                tokens.push(&s[st..idx]);
+                tokens.push(&s[st..i]);
             }
             in_word = false;
-            tokens.push(&s[idx..idx + ch.len_utf8()]);
+            tokens.push(&s[i..next_i]);
         } else if is_ascii_word {
             if !in_word {
                 if let Some(st) = start.take() {
-                    tokens.push(&s[st..idx]);
+                    tokens.push(&s[st..i]);
                 }
-                start = Some(idx);
+                start = Some(i);
                 in_word = true;
             }
         } else {
             if let Some(st) = start.take() {
-                tokens.push(&s[st..idx]);
+                tokens.push(&s[st..i]);
             }
             in_word = false;
-            tokens.push(&s[idx..idx + ch.len_utf8()]);
+            tokens.push(&s[i..next_i]);
         }
+        i = next_i;
     }
     if let Some(st) = start {
         tokens.push(&s[st..]);

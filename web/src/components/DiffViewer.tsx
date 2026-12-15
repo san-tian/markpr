@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Code2, FileDiff, MessageSquarePlus, Plus, Send, Sparkles } from 'lucide-react';
+import { Code2, Eye, FileDiff, MessageSquarePlus, Plus, Send, Sparkles } from 'lucide-react';
 import { hydrateRenderedMarkdown } from '../renderHydrate';
 import type { DiffResult, GiteaPullCommit, RichDiffBlock, SelectionDraft } from '../types';
 import { isEnterSubmit } from '../utils/keyboard';
@@ -19,6 +19,7 @@ interface Props {
   lastReviewedCommit?: string | null;
   selectedBaseSha?: string;
   onChangeBaseSha?: (sha: string) => void;
+  onJumpToPreview?: (line: number, section?: string | null) => void;
   onAnnotatePr: (draft: SelectionDraft, body: string) => Promise<void>;
   onStageAnnotation: (draft: SelectionDraft, body: string) => void;
 }
@@ -33,6 +34,7 @@ export const DiffViewer: React.FC<Props> = ({
   lastReviewedCommit,
   selectedBaseSha,
   onChangeBaseSha,
+  onJumpToPreview,
   onAnnotatePr,
   onStageAnnotation,
 }) => {
@@ -299,15 +301,26 @@ export const DiffViewer: React.FC<Props> = ({
                           </span>
                         )}
                       </div>
-                      {canAnnotatePr && (
-                        <button
-                          className="btn btn-sm"
-                          onClick={() => openBlockComment(block)}
-                          title="在此段落落一条 Gitea PR Review 批注"
-                        >
-                          <MessageSquarePlus size={12} /> 批注
-                        </button>
-                      )}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {onJumpToPreview && ls != null && (
+                          <button
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => onJumpToPreview(ls, block.section)}
+                            title="在修改后的完整预览中定位此处"
+                          >
+                            <Eye size={12} /> 定位完整版
+                          </button>
+                        )}
+                        {canAnnotatePr && (
+                          <button
+                            className="btn btn-sm"
+                            onClick={() => openBlockComment(block)}
+                            title="在此段落落一条 Gitea PR Review 批注"
+                          >
+                            <MessageSquarePlus size={12} /> 批注
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
                   {block.status === 'unchanged' && canAnnotatePr && (
