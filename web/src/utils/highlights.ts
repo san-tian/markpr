@@ -1,4 +1,4 @@
-import type { PdfHighlightRect, StagedAnnotation } from '../types';
+import type { PdfHighlightRect, PreviewHighlight, StagedAnnotation } from '../types';
 
 /**
  * Strip optional `[P.3] ` prefix from PDF quotes and collapse whitespace.
@@ -254,4 +254,511 @@ export function applyInlineStagedMarks(
       break;
     }
   });
+}
+
+// ── PR Preview Diff Highlights (PDF TextLayer & Markdown DOM) ─────────────
+
+const PDF_LIGATURES: Record<string, string> = {
+  '\uFB00': 'ff',
+  '\uFB01': 'fi',
+  '\uFB02': 'fl',
+  '\uFB03': 'ffi',
+  '\uFB04': 'ffl',
+  '\uFB05': 'ft',
+  '\uFB06': 'st',
+};
+
+const ALNUM_RE = /[\p{L}\p{N}]/u;
+
+/**
+ * Expand PDF ligatures and keep only lowercase Unicode letters & digits.
+ * This naturally ignores soft line-wrap hyphens, whitespace, and punctuation differences
+ * between LaTeX/Markdown source and compiled PDF `.textLayer`.
+ */
+export function normalizeAlnumString(s: string): string {
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    const expanded = PDF_LIGATURES[ch] ?? ch;
+    for (let j = 0; j < expanded.length; j += 1) {
+      const c = expanded[j];
+      if (ALNUM_RE.test(c)) {
+        out += c.toLowerCase();
+      }
+    }
+  }
+  return out;
+}
+
+interface AlnumCharEntry {
+  node: Text;
+  nodeIndex: number;
+  startOffset: number;
+  endOffset: number;
+}
+
+interface AlnumIndex {
+  norm: string;
+  map: AlnumCharEntry[];
+  nodes: Text[];
+}
+
+function indexAlnumTextNodes(root: HTMLElement, skipDiffMarks = false): AlnumIndex {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent) return NodeFilter.FILTER_REJECT;
+      const skipSelector = skipDiffMarks
+        ? 'script, style, svg, .katex, .mermaid-block, mark.diff-inline-mark'
+        : 'script, style, svg, .katex, .mermaid-block';
+      if (parent.closest(skipSelector)) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+
+  let norm = '';
+  const map: AlnumCharEntry[] = [];
+  const nodes: Text[] = [];
+
+  let cur: Node | null;
+  while ((cur = walker.nextNode())) {
+    const textNode = cur as Text;
+    const raw = textNode.nodeValue || '';
+    const nodeIndex = nodes.length;
+    nodes.push(textNode);
+
+    for (let i = 0; i < raw.length; i += 1) {
+      const ch = raw[i];
+      const expanded = PDF_LIGATURES[ch] ?? ch;
+      for (let j = 0; j < expanded.length; j += 1) {
+        const c = expanded[j];
+        if (ALNUM_RE.test(c)) {
+          norm += c.toLowerCase();
+          map.push({
+            node: textNode,
+            nodeIndex,
+            startOffset: i,
+            endOffset: i + 1,
+          });
+        }
+      }
+    }
+  }
+
+  return { norm, map, nodes };
+}
+
+interface MatchedSpan {
+  startIdx: number;
+  endIdx: number;
+  allowDynamicTail: boolean;
+  allowDynamicHead: boolean;
+}
+
+function matchAnchoredSpan(
+  norm: string,
+  hl: PreviewHighlight,
+  allowCrossPageFallback: boolean,
+): MatchedSpan | null {
+  const normAnchors = hl.anchors
+    .map(normalizeAlnumString)
+    .filter((a) => a.length >= 2);
+  if (normAnchors.length === 0 || !norm) return null;
+
+  const totalLen = normAnchors.reduce((acc, a) => acc + a.length, 0);
+  const first = normAnchors[0];
+  const candidates: Array<{ start: number; end: number }> = [];
+
+  let searchFrom = 0;
+  let attempts = 0;
+  while (searchFrom < norm.length && attempts < 140) {
+    const pos = norm.indexOf(first, searchFrom);
+    if (pos < 0) break;
+    attempts += 1;
+    searchFrom = pos + 1;
+
+    let cursor = pos + first.length;
+    let matchedAll = true;
+    for (let k = 1; k < normAnchors.length; k += 1) {
+      const nextA = normAnchors[k];
+      const found = norm.indexOf(nextA, cursor);
+      if (found < 0 || found - cursor > 280) {
+        matchedAll = false;
+        break;
+      }
+      cursor = found + nextA.length;
+    }
+
+    if (matchedAll) {
+      candidates.push({ start: pos, end: cursor - 1 });
+    }
+  }
+
+  const normBefore = hl.context_before ? normalizeAlnumString(hl.context_before) : '';
+  const normAfter = hl.context_after ? normalizeAlnumString(hl.context_after) : '';
+  const beforeProbe = normBefore.length >= 8 ? normBefore.slice(-Math.min(16, normBefore.length)) : '';
+  const afterProbe = normAfter.length >= 8 ? normAfter.slice(0, Math.min(16, normAfter.length)) : '';
+
+  const scoreCandidate = (cand: { start: number; end: number }): number => {
+    let score = 0;
+    if (beforeProbe) {
+      const win = norm.slice(Math.max(0, cand.start - 100), cand.start);
+      if (win.includes(beforeProbe) || (beforeProbe.length > 10 && win.includes(beforeProbe.slice(-10)))) {
+        score += 2;
+      }
+    }
+    if (afterProbe) {
+      const win = norm.slice(cand.end + 1, Math.min(norm.length, cand.end + 110));
+      if (win.includes(afterProbe) || (afterProbe.length > 10 && win.includes(afterProbe.slice(0, 10)))) {
+        score += 2;
+      }
+    }
+    return score;
+  };
+
+  if (candidates.length > 0) {
+    const scored = candidates.map((c) => ({ ...c, score: scoreCandidate(c) }));
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.end - a.start - (b.end - b.start);
+    });
+    const best = scored[0];
+    // For short titles/sentences (< 32 alnum chars) with known context, require context match
+    // so e.g. Contribution heading "End-to-End Evaluation" never false-matches Section 5 heading.
+    if (totalLen < 32 && (beforeProbe || afterProbe) && best.score === 0) {
+      return null;
+    }
+    return {
+      startIdx: best.start,
+      endIdx: best.end,
+      allowDynamicTail: hl.ends_with_dynamic,
+      allowDynamicHead: hl.starts_with_dynamic,
+    };
+  }
+
+  // Cross-page sentence split fallback for long PDF sentences wrapping across page boundaries
+  if (allowCrossPageFallback && totalLen >= 34) {
+    // Case 1: Sentence starts near the very bottom of this page
+    if (first.length >= 24) {
+      const probe = first.slice(0, 20);
+      const tailStart = Math.max(0, norm.length - first.length - 40);
+      const rel = norm.indexOf(probe, tailStart);
+      if (rel >= 0) {
+        let len = probe.length;
+        while (
+          rel + len < norm.length &&
+          len < first.length &&
+          norm[rel + len] === first[len]
+        ) {
+          len += 1;
+        }
+        if (len >= 20 && rel + len >= norm.length - 12) {
+          return {
+            startIdx: rel,
+            endIdx: rel + len - 1,
+            allowDynamicTail: false,
+            allowDynamicHead: hl.starts_with_dynamic,
+          };
+        }
+      }
+    }
+
+    // Case 2: Sentence finishes near the top of this page (after margin line numbers & running header)
+    const last = normAnchors[normAnchors.length - 1];
+    if (last.length >= 24) {
+      const probe = last.slice(-20);
+      const headLimit = Math.min(norm.length, 560);
+      const head = norm.slice(0, headLimit);
+      const pos = head.indexOf(probe);
+      if (pos >= 0) {
+        let endIdx = pos + probe.length - 1;
+        let startIdx = pos;
+        let anchorCur = last.length - probe.length - 1;
+        while (startIdx > 0 && anchorCur >= 0 && norm[startIdx - 1] === last[anchorCur]) {
+          startIdx -= 1;
+          anchorCur -= 1;
+        }
+        const matchedLen = endIdx - startIdx + 1;
+        if (matchedLen >= 20) {
+          return {
+            startIdx,
+            endIdx,
+            allowDynamicTail: hl.ends_with_dynamic,
+            allowDynamicHead: false,
+          };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Extend the end point of a DOM match cleanly over trailing punctuation (`.`, `)`, `%`, etc.),
+ * or—when `endsWithDynamic` is true—across a trailing citation/ref/math span up to the sentence period.
+ */
+function extendEndPosition(
+  nodes: Text[],
+  endEntry: AlnumCharEntry,
+  endsWithDynamic: boolean,
+): { node: Text; offset: number } {
+  let nodeIdx = endEntry.nodeIndex;
+  let offset = endEntry.endOffset;
+  let bestNode = endEntry.node;
+  let bestOffset = endEntry.endOffset;
+
+  const isPunctTrail = (ch: string) => /[.)\]%”’"'?!。？！]/.test(ch);
+
+  if (!endsWithDynamic) {
+    let steps = 0;
+    while (nodeIdx < nodes.length && steps < 4) {
+      const raw = nodes[nodeIdx].nodeValue || '';
+      if (offset >= raw.length) {
+        nodeIdx += 1;
+        offset = 0;
+        continue;
+      }
+      const ch = raw[offset];
+      if (isPunctTrail(ch)) {
+        offset += 1;
+        bestNode = nodes[nodeIdx];
+        bestOffset = offset;
+        steps += 1;
+      } else {
+        break;
+      }
+    }
+    return { node: bestNode, offset: bestOffset };
+  }
+
+  // Scan forward up to 72 chars across dynamic tail like `(§3.1–§3.3).`, `(T ≥ L).`, `(π0.5).`
+  let scanned = '';
+  let steps = 0;
+  while (nodeIdx < nodes.length && steps < 72) {
+    const raw = nodes[nodeIdx].nodeValue || '';
+    if (offset >= raw.length) {
+      nodeIdx += 1;
+      offset = 0;
+      if (scanned.length > 0 && !scanned.endsWith(' ')) scanned += ' ';
+      continue;
+    }
+    const ch = raw[offset];
+    scanned += ch;
+    offset += 1;
+    steps += 1;
+
+    if (/[。？！]/.test(ch)) {
+      bestNode = nodes[nodeIdx];
+      bestOffset = offset;
+      break;
+    }
+    if (ch === '.' || ch === '?' || ch === '!') {
+      const nextCh =
+        offset < raw.length
+          ? raw[offset]
+          : nodeIdx + 1 < nodes.length
+            ? (nodes[nodeIdx + 1].nodeValue || '')[0] || ''
+            : '';
+      // Skip decimal numbers (e.g. `0.5`, `3.1`) and `et al.`
+      const isDecimal = /\d/.test(nextCh);
+      const isEtAl = /\bet al\.$/i.test(scanned);
+      if (!isDecimal && !isEtAl) {
+        bestNode = nodes[nodeIdx];
+        bestOffset = offset;
+        // Consume immediate closing quote/paren if present
+        if (offset < raw.length && /[”’"')\]%]/.test(raw[offset])) {
+          bestOffset = offset + 1;
+        }
+        break;
+      }
+    }
+  }
+  return { node: bestNode, offset: bestOffset };
+}
+
+export interface PdfDiffHighlightItem {
+  id: number;
+  kind: 'added' | 'modified';
+  lineStart: number;
+  lineEnd: number;
+  text: string;
+  rect: PdfHighlightRect;
+}
+
+/**
+ * Locate added & modified sentences from `PreviewHighlight[]` on a rendered PDF page's `.textLayer`.
+ */
+export function findPdfDiffHighlights(
+  textLayer: HTMLElement,
+  wrapRect: DOMRect,
+  pageNumber: number,
+  highlights: PreviewHighlight[],
+): PdfDiffHighlightItem[] {
+  if (wrapRect.width <= 0 || wrapRect.height <= 0 || highlights.length === 0) return [];
+  const { norm, map, nodes } = indexAlnumTextNodes(textLayer);
+  if (!norm || map.length === 0) return [];
+
+  const results: PdfDiffHighlightItem[] = [];
+
+  for (const hl of highlights) {
+    const matched = matchAnchoredSpan(norm, hl, true);
+    if (!matched) continue;
+
+    const startEntry = map[matched.startIdx];
+    const endEntry = map[Math.min(map.length - 1, matched.endIdx)];
+    if (!startEntry || !endEntry) continue;
+
+    const endPos = extendEndPosition(nodes, endEntry, matched.allowDynamicTail);
+    let startOffset = startEntry.startOffset;
+    if (
+      startOffset > 0 &&
+      /[([“"‘'§]/.test((startEntry.node.nodeValue || '')[startOffset - 1] || '')
+    ) {
+      startOffset -= 1;
+    }
+
+    try {
+      const range = document.createRange();
+      range.setStart(startEntry.node, startOffset);
+      range.setEnd(
+        endPos.node,
+        Math.min(endPos.node.nodeValue?.length ?? 0, endPos.offset),
+      );
+
+      const clientRects = Array.from(range.getClientRects()).filter(
+        (r) => r.width > 1 && r.height > 1 && r.height < wrapRect.height * 0.25,
+      );
+      const normalized: PdfHighlightRect[] = clientRects.map((r) => ({
+        page: pageNumber,
+        left: Math.max(0, (r.left - wrapRect.left) / wrapRect.width),
+        top: Math.max(0, (r.top - wrapRect.top) / wrapRect.height),
+        width: Math.min(1, r.width / wrapRect.width),
+        height: Math.min(1, r.height / wrapRect.height),
+      }));
+      const merged = mergeNormalizedPdfRects(normalized);
+      const kind: 'added' | 'modified' = hl.kind === 'added' ? 'added' : 'modified';
+
+      for (const rect of merged) {
+        results.push({
+          id: hl.id,
+          kind,
+          lineStart: hl.new_line_start,
+          lineEnd: hl.new_line_end,
+          text: hl.text,
+          rect,
+        });
+      }
+    } catch {
+      // Skip malformed ranges
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Remove all `<mark class="diff-inline-mark">` inside `container` cleanly.
+ */
+export function clearInlineDiffMarks(container: HTMLElement): void {
+  const marks = Array.from(container.querySelectorAll('mark.diff-inline-mark'));
+  const touchedParents = new Set<Node>();
+  for (const mark of marks) {
+    const parent = mark.parentNode;
+    if (!parent) continue;
+    touchedParents.add(parent);
+    while (mark.firstChild) {
+      parent.insertBefore(mark.firstChild, mark);
+    }
+    parent.removeChild(mark);
+  }
+  touchedParents.forEach((p) => {
+    if (p instanceof HTMLElement) p.normalize();
+  });
+}
+
+/**
+ * Highlight added & modified sentences inside rendered Markdown blocks in PR full preview.
+ */
+export function applyInlineDiffMarks(
+  container: HTMLElement,
+  highlights: PreviewHighlight[],
+): void {
+  clearInlineDiffMarks(container);
+  if (highlights.length === 0) return;
+
+  const blocks = Array.from(container.querySelectorAll<HTMLElement>('[data-line-start]'));
+
+  for (const hl of highlights) {
+    const candidateBlocks = blocks.filter((b) => {
+      const ls = Number(b.getAttribute('data-line-start') || 0);
+      const le = Number(b.getAttribute('data-line-end') || ls);
+      return hl.new_line_start <= le && hl.new_line_end >= ls;
+    });
+    const searchRoots = candidateBlocks.length > 0 ? candidateBlocks : [container];
+
+    for (const root of searchRoots) {
+      const { norm, map, nodes } = indexAlnumTextNodes(root, true);
+      if (!norm || map.length === 0) continue;
+
+      const matched = matchAnchoredSpan(norm, hl, false);
+      if (!matched) continue;
+
+      const startEntry = map[matched.startIdx];
+      const endEntry = map[Math.min(map.length - 1, matched.endIdx)];
+      if (!startEntry || !endEntry) continue;
+      const endPos = extendEndPosition(nodes, endEntry, matched.allowDynamicTail);
+      let startOffset = startEntry.startOffset;
+      if (
+        startOffset > 0 &&
+        /[([“"‘'§]/.test((startEntry.node.nodeValue || '')[startOffset - 1] || '')
+      ) {
+        startOffset -= 1;
+      }
+
+      // Collect per-Text-node slice ranges spanning [startEntry .. endPos]
+      const slices: Array<{ node: Text; start: number; end: number }> = [];
+      for (let ni = startEntry.nodeIndex; ni <= nodes.indexOf(endPos.node); ni += 1) {
+        const node = nodes[ni];
+        const rawLen = node.nodeValue?.length ?? 0;
+        if (rawLen === 0) continue;
+        const s = ni === startEntry.nodeIndex ? startOffset : 0;
+        const e = node === endPos.node ? Math.min(rawLen, endPos.offset) : rawLen;
+        if (e > s) {
+          slices.push({ node, start: s, end: e });
+        }
+      }
+
+      const kind = hl.kind === 'added' ? 'added' : 'modified';
+      const label = kind === 'added' ? '新增句子' : '修改句子';
+      const tooltip = `${label} · L${hl.new_line_start}`;
+
+      for (const { node, start, end } of slices) {
+        if (!node.parentNode || !node.nodeValue) continue;
+        const clampedStart = Math.max(0, Math.min(start, node.nodeValue.length));
+        const clampedEnd = Math.max(clampedStart, Math.min(end, node.nodeValue.length));
+        if (clampedEnd <= clampedStart) continue;
+
+        let targetNode = node;
+        if (clampedStart > 0) {
+          targetNode = targetNode.splitText(clampedStart);
+        }
+        const sliceLen = clampedEnd - clampedStart;
+        if (sliceLen < (targetNode.nodeValue?.length ?? 0)) {
+          targetNode.splitText(sliceLen);
+        }
+        const mark = document.createElement('mark');
+        mark.className = `diff-inline-mark is-${kind}`;
+        mark.setAttribute('data-diff-hl-id', String(hl.id));
+        mark.setAttribute('data-diff-line', String(hl.new_line_start));
+        mark.title = tooltip;
+        targetNode.parentNode?.insertBefore(mark, targetNode);
+        mark.appendChild(targetNode);
+      }
+      break;
+    }
+  }
 }

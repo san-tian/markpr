@@ -7,6 +7,7 @@ import {
   Download,
   FileText,
   Hand,
+  Highlighter,
   Loader2,
   Maximize2,
   MessageSquarePlus,
@@ -25,6 +26,7 @@ import type {
   GiteaConnection,
   LatexCompileResult,
   PdfHighlightRect,
+  PreviewHighlight,
   SelectionDraft,
   StagedAnnotation,
   UnifiedAnnotation,
@@ -43,6 +45,7 @@ interface Props {
   latexAvailable: boolean;
   annotations: UnifiedAnnotation[];
   stagedAnnotations: StagedAnnotation[];
+  diffHighlights?: PreviewHighlight[];
   focusedLine: number | null;
   focusedHeading: { text: string; nonce: number } | null;
   onJumpToEdit: (line: number) => void;
@@ -115,6 +118,7 @@ export const LatexReader: React.FC<Props> = ({
   latexAvailable,
   annotations,
   stagedAnnotations,
+  diffHighlights,
   focusedLine,
   focusedHeading,
   onJumpToEdit,
@@ -141,6 +145,7 @@ export const LatexReader: React.FC<Props> = ({
   const [currentPage, setCurrentPage] = useState(1);
   const [numPages, setNumPages] = useState(0);
   const [showLog, setShowLog] = useState(false);
+  const [showDiffHighlights, setShowDiffHighlights] = useState(true);
 
   // Floating selection annotation state
   const pdfScrollRef = useRef<HTMLDivElement>(null);
@@ -175,6 +180,20 @@ export const LatexReader: React.FC<Props> = ({
     }
     return set;
   }, [stagedAnnotations]);
+
+  const diffLineKinds = useMemo(() => {
+    const map = new Map<number, 'added' | 'modified'>();
+    if (!showDiffHighlights || !diffHighlights || diffHighlights.length === 0) return map;
+    for (const h of diffHighlights) {
+      const kind: 'added' | 'modified' = h.kind === 'added' ? 'added' : 'modified';
+      for (let l = h.new_line_start; l <= Math.max(h.new_line_start, h.new_line_end); l += 1) {
+        if (!map.has(l) || kind === 'added') {
+          map.set(l, kind);
+        }
+      }
+    }
+    return map;
+  }, [diffHighlights, showDiffHighlights]);
 
   const runCompile = useCallback(async () => {
     if (!latexAvailable) return;
@@ -251,6 +270,31 @@ export const LatexReader: React.FC<Props> = ({
             `[data-pdf-page="${targetPage}"]`,
           );
           pageEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      } else {
+        // Also jump straight to the matching PR diff highlight rect on the PDF page
+        const diffRects = Array.from(
+          pdfHostRef.current.querySelectorAll<HTMLElement>('.pdf-diff-rect'),
+        );
+        const diffHit = diffRects.find((el) => {
+          const ls = Number(el.getAttribute('data-diff-line') || 0);
+          const le = Number(el.getAttribute('data-diff-line-end') || ls);
+          return focusedLine >= ls && focusedLine <= le;
+        });
+        if (diffHit) {
+          diffHit.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+          const sameLine = diffRects.filter(
+            (el) => el.getAttribute('data-diff-line') === diffHit.getAttribute('data-diff-line'),
+          );
+          sameLine.forEach((el) => el.classList.add('is-flashing'));
+          const t2 = window.setTimeout(
+            () => sameLine.forEach((el) => el.classList.remove('is-flashing')),
+            1800,
+          );
+          return () => {
+            if (timer) window.clearTimeout(timer);
+            window.clearTimeout(t2);
+          };
         }
       }
     }
@@ -754,6 +798,24 @@ export const LatexReader: React.FC<Props> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          {diffHighlights && diffHighlights.length > 0 && (
+            <div className="diff-hl-controls">
+              <button
+                className={`btn btn-sm ${showDiffHighlights ? 'btn-diff-hl-active' : 'btn-ghost'}`}
+                onClick={() => setShowDiffHighlights((v) => !v)}
+                title="在改后完整预览中高亮 PR 新增与修改的句子"
+              >
+                <Highlighter size={12} /> 改动高亮 ({diffHighlights.length})
+              </button>
+              {showDiffHighlights && (
+                <span className="diff-hl-legend">
+                  <span className="diff-hl-dot is-added" />新增
+                  <span className="diff-hl-dot is-modified" />修改
+                </span>
+              )}
+            </div>
+          )}
+
           <div className="segmented">
             <button
               className={viewMode === 'pdf' ? 'active' : ''}
@@ -959,11 +1021,12 @@ export const LatexReader: React.FC<Props> = ({
                 const ln = idx + 1;
                 const hasRemote = remoteAnnotatedLines.has(ln);
                 const hasStaged = stagedAnnotatedLines.has(ln);
+                const diffKind = diffLineKinds.get(ln);
                 return (
                   <div
                     key={ln}
                     data-tex-line={ln}
-                    className={`latex-source-line ${hasRemote ? 'has-annotation' : ''} ${hasStaged ? 'has-staged-annotation' : ''}`}
+                    className={`latex-source-line ${hasRemote ? 'has-annotation' : ''} ${hasStaged ? 'has-staged-annotation' : ''} ${diffKind ? `is-diff-${diffKind}` : ''}`}
                   >
                     <span
                       className="latex-source-ln"
@@ -1007,6 +1070,7 @@ export const LatexReader: React.FC<Props> = ({
                 conn={conn}
                 zoom={zoom}
                 stagedAnnotations={stagedAnnotations}
+                diffHighlights={showDiffHighlights ? diffHighlights : undefined}
                 jumpToHeading={focusedHeading}
                 onNumPages={setNumPages}
                 onCurrentPageChange={setCurrentPage}

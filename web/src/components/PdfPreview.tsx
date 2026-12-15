@@ -2,8 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import type { GiteaConnection, PdfHighlightRect, StagedAnnotation } from '../types';
-import { findTextLayerFallbackRects, parseQuotePage } from '../utils/highlights';
+import type { GiteaConnection, PdfHighlightRect, PreviewHighlight, StagedAnnotation } from '../types';
+import {
+  findPdfDiffHighlights,
+  findTextLayerFallbackRects,
+  parseQuotePage,
+} from '../utils/highlights';
 
 let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
 
@@ -25,6 +29,7 @@ interface PdfPageProps {
   dpr: number;
   defaultSize: { width: number; height: number };
   stagedAnnotations?: StagedAnnotation[];
+  diffHighlights?: PreviewHighlight[];
 }
 
 const MAX_CANVAS_DIM = 4096;
@@ -37,6 +42,7 @@ const PdfPageView: React.FC<PdfPageProps> = ({
   dpr,
   defaultSize,
   stagedAnnotations,
+  diffHighlights,
 }) => {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -205,6 +211,16 @@ const PdfPageView: React.FC<PdfPageProps> = ({
     return results;
   }, [stagedAnnotations, pageNumber, textLayerNonce]);
 
+  const diffPageHighlights = useMemo(() => {
+    if (!diffHighlights || diffHighlights.length === 0 || textLayerNonce === 0) return [];
+    const textHost = textLayerRef.current;
+    const wrapEl = wrapRef.current;
+    if (!textHost || !wrapEl) return [];
+    const wrapRect = wrapEl.getBoundingClientRect();
+    if (wrapRect.width <= 0 || wrapRect.height <= 0) return [];
+    return findPdfDiffHighlights(textHost, wrapRect, pageNumber, diffHighlights);
+  }, [diffHighlights, pageNumber, textLayerNonce]);
+
   return (
     <div className="pdf-page-block" data-pdf-page={pageNumber}>
       <div className="pdf-page-label">
@@ -220,6 +236,25 @@ const PdfPageView: React.FC<PdfPageProps> = ({
           className="pdf-page-canvas"
           style={{ width: dims.width, height: dims.height }}
         />
+        {diffPageHighlights.length > 0 && (
+          <div className="pdf-diff-layer" aria-hidden="true">
+            {diffPageHighlights.map((h, idx) => (
+              <div
+                key={`diff-${h.id}-${idx}`}
+                className={`pdf-diff-rect is-${h.kind}`}
+                data-diff-hl-id={h.id}
+                data-diff-line={h.lineStart}
+                data-diff-line-end={h.lineEnd}
+                style={{
+                  left: `${h.rect.left * 100}%`,
+                  top: `${h.rect.top * 100}%`,
+                  width: `${h.rect.width * 100}%`,
+                  height: `${h.rect.height * 100}%`,
+                }}
+              />
+            ))}
+          </div>
+        )}
         {pageHighlights.length > 0 && (
           <div className="pdf-staged-layer" aria-hidden="true">
             {pageHighlights.map((h, idx) => (
@@ -248,6 +283,7 @@ interface Props {
   conn: GiteaConnection;
   zoom: number | 'fit';
   stagedAnnotations?: StagedAnnotation[];
+  diffHighlights?: PreviewHighlight[];
   jumpToPage?: number | null;
   jumpToHeading?: { text: string; nonce: number } | null;
   onNumPages?: (n: number) => void;
@@ -262,6 +298,7 @@ export const PdfPreview: React.FC<Props> = ({
   conn,
   zoom,
   stagedAnnotations,
+  diffHighlights,
   jumpToPage,
   jumpToHeading,
   onNumPages,
@@ -481,6 +518,7 @@ export const PdfPreview: React.FC<Props> = ({
             dpr={dpr}
             defaultSize={baseSize}
             stagedAnnotations={stagedAnnotations}
+            diffHighlights={diffHighlights}
           />
         ))}
     </div>

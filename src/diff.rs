@@ -45,10 +45,29 @@ pub struct RichDiffBlock {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PreviewHighlight {
+    pub id: usize,
+    pub kind: String, // "added" | "modified"
+    pub new_line_start: usize,
+    pub new_line_end: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    pub text: String,
+    pub anchors: Vec<String>,
+    pub starts_with_dynamic: bool,
+    pub ends_with_dynamic: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_after: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct DiffResult {
     pub stats: DiffStats,
     pub hunks: Vec<SourceDiffHunk>,
     pub rich_blocks: Vec<RichDiffBlock>,
+    pub preview_highlights: Vec<PreviewHighlight>,
 }
 
 #[allow(dead_code)]
@@ -72,11 +91,12 @@ pub fn compute_diff_with_options(
     is_latex: bool,
 ) -> DiffResult {
     let (stats, hunks) = compute_source_diff(old, new);
-    let rich_blocks = compute_rich_diff(old, new, image_base, is_latex);
+    let (rich_blocks, preview_highlights) = compute_rich_diff_and_highlights(old, new, image_base, is_latex);
     DiffResult {
         stats,
         hunks,
         rich_blocks,
+        preview_highlights,
     }
 }
 
@@ -496,12 +516,12 @@ fn render_single_block_html(text: &str, image_base: Option<&ImageBase>, is_latex
     }
 }
 
-fn compute_rich_diff(
+fn compute_rich_diff_and_highlights(
     old: &str,
     new: &str,
     image_base: Option<&ImageBase>,
     is_latex: bool,
-) -> Vec<RichDiffBlock> {
+) -> (Vec<RichDiffBlock>, Vec<PreviewHighlight>) {
     let old_blocks = split_document_blocks(old, is_latex);
     let new_blocks = split_document_blocks(new, is_latex);
     let old_texts: Vec<&str> = old_blocks.iter().map(|b| b.text.as_str()).collect();
@@ -509,7 +529,9 @@ fn compute_rich_diff(
 
     let diff = TextDiff::from_slices(&old_texts, &new_texts);
     let mut out = Vec::new();
+    let mut highlights = Vec::new();
     let mut next_id = 1usize;
+    let mut next_hl_id = 1usize;
 
     for op in diff.ops() {
         match op {
@@ -557,6 +579,7 @@ fn compute_rich_diff(
             } => {
                 for offset in 0..*new_len {
                     let nb = &new_blocks[*new_index + offset];
+                    collect_added_block_highlights(nb, is_latex, &mut highlights, &mut next_hl_id);
                     out.push(RichDiffBlock {
                         id: next_id,
                         status: "added".into(),
@@ -592,6 +615,7 @@ fn compute_rich_diff(
                             html: render_single_block_html(&ob.text, image_base, is_latex),
                         });
                         next_id += 1;
+                        collect_added_block_highlights(nb, is_latex, &mut highlights, &mut next_hl_id);
                         out.push(RichDiffBlock {
                             id: next_id,
                             status: "added".into(),
@@ -604,6 +628,13 @@ fn compute_rich_diff(
                         });
                         next_id += 1;
                     } else {
+                        collect_modified_block_highlights(
+                            ob,
+                            nb,
+                            is_latex,
+                            &mut highlights,
+                            &mut next_hl_id,
+                        );
                         let merged_html = render_word_diff_block(&ob.text, &nb.text, is_latex);
                         out.push(RichDiffBlock {
                             id: next_id,
@@ -634,6 +665,7 @@ fn compute_rich_diff(
                 }
                 for offset in paired..*new_len {
                     let nb = &new_blocks[*new_index + offset];
+                    collect_added_block_highlights(nb, is_latex, &mut highlights, &mut next_hl_id);
                     out.push(RichDiffBlock {
                         id: next_id,
                         status: "added".into(),
@@ -650,7 +682,7 @@ fn compute_rich_diff(
         }
     }
 
-    out
+    (out, highlights)
 }
 
 fn replace_latex_cmd_balanced(s: &str, cmd: &str, open: &str, close: &str) -> String {
@@ -1197,6 +1229,554 @@ fn tokenize_for_diff(s: &str) -> Vec<&str> {
     tokens
 }
 
+const DYNAMIC_MARK: char = '\u{001F}';
+
+#[derive(Debug, Clone)]
+struct PreparedSentence {
+    compare_key: String,
+    sentinel_text: String,
+    display_text: String,
+}
+
+fn collapse_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_latex_line_comments(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for (idx, line) in s.lines().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let bytes = line.as_bytes();
+        let mut cut = line.len();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' && (i == 0 || bytes[i - 1] != b'\\') {
+                cut = i;
+                break;
+            }
+            i += 1;
+        }
+        out.push_str(&line[..cut]);
+    }
+    out
+}
+
+fn extract_prose_from_block(block: &DocBlock, is_latex: bool) -> Option<String> {
+    if block.is_opaque {
+        return None;
+    }
+    let trimmed = block.text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if is_latex {
+        let no_comments = strip_latex_line_comments(trimmed);
+        let t = no_comments.trim();
+        if t.is_empty() {
+            return None;
+        }
+        if t.starts_with("\\caption") {
+            return extract_latex_brace_arg(t, "\\caption");
+        }
+        for cmd in [
+            "\\section*",
+            "\\section",
+            "\\subsection*",
+            "\\subsection",
+            "\\subsubsection*",
+            "\\subsubsection",
+            "\\paragraph*",
+            "\\paragraph",
+        ] {
+            if t.starts_with(cmd) {
+                return extract_latex_brace_arg(t, cmd);
+            }
+        }
+        if t.starts_with("\\item") {
+            let rest = t.strip_prefix("\\item").unwrap_or(t).trim_start();
+            return (!rest.is_empty()).then(|| rest.to_string());
+        }
+        if is_latex_structural_line(t)
+            || t.starts_with("\\vspace")
+            || t.starts_with("\\hspace")
+            || t.starts_with("\\setlength")
+            || t.starts_with("\\newcommand")
+            || t.starts_with("\\renewcommand")
+        {
+            return None;
+        }
+        Some(t.to_string())
+    } else {
+        let t = trimmed;
+        if t.starts_with("![") && t.ends_with(')') && !t.contains('\n') {
+            return None;
+        }
+        let body = if t.starts_with('#') {
+            t.trim_start_matches('#').trim_start()
+        } else if t.starts_with("> ") {
+            t.trim_start_matches('>').trim_start()
+        } else if is_list_item(t) {
+            strip_list_marker(t)
+        } else {
+            t
+        };
+        let cleaned = body.trim();
+        (!cleaned.is_empty()).then(|| cleaned.to_string())
+    }
+}
+
+/// Replace `\cmd[opt1][opt2]{...}` with `replacement` (balanced braces).
+fn replace_latex_cmd_with_opt_args(s: &str, cmd_name: &str, replacement: &str) -> String {
+    let mut out = s.to_string();
+    let needle = format!("\\{cmd_name}");
+    let mut search_from = 0;
+
+    while let Some(rel) = out[search_from..].find(&needle) {
+        let pos = search_from + rel;
+        let mut cursor = pos + needle.len();
+        let bytes = out.as_bytes();
+        // Ensure exact command name boundary (not a prefix of a longer command like \ref vs \refstepcounter)
+        if cursor < bytes.len() && bytes[cursor].is_ascii_alphabetic() {
+            search_from = cursor;
+            continue;
+        }
+        // Skip optional `*`
+        if cursor < bytes.len() && bytes[cursor] == b'*' {
+            cursor += 1;
+        }
+        // Skip zero or more optional `[...]` arguments
+        loop {
+            while cursor < out.len() && out.as_bytes()[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            if cursor < out.len() && out.as_bytes()[cursor] == b'[' {
+                let mut depth = 1usize;
+                cursor += 1;
+                while cursor < out.len() && depth > 0 {
+                    let b = out.as_bytes()[cursor];
+                    if b == b'[' {
+                        depth += 1;
+                    } else if b == b']' {
+                        depth -= 1;
+                    }
+                    cursor += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        while cursor < out.len() && out.as_bytes()[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= out.len() || out.as_bytes()[cursor] != b'{' {
+            search_from = pos + needle.len();
+            continue;
+        }
+        let mut depth = 1usize;
+        cursor += 1;
+        let mut end_pos = None;
+        for (i, ch) in out[cursor..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end_pos = Some(cursor + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end_pos else {
+            break;
+        };
+        out.replace_range(pos..=end, replacement);
+        search_from = pos + replacement.len();
+    }
+    out
+}
+
+fn replace_inline_math_with_sentinel(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$'
+            && (i == 0 || bytes[i - 1] != b'\\')
+            && i + 1 < bytes.len()
+            && bytes[i + 1] != b'$'
+        {
+            if let Some(rel_end) = s[i + 1..].find('$') {
+                let expr = &s[i + 1..i + 1 + rel_end];
+                if !expr.is_empty() && !expr.contains('\n') {
+                    out.push(DYNAMIC_MARK);
+                    i += rel_end + 2;
+                    continue;
+                }
+            }
+        }
+        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+            if let Some(rel_end) = s[i + 2..].find("\\)") {
+                out.push(DYNAMIC_MARK);
+                i += rel_end + 4;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn unwrap_markdown_links(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            if let Some(close_br) = s[i + 1..].find(']') {
+                let after_br = i + 1 + close_br + 1;
+                if after_br < bytes.len() && bytes[after_br] == b'(' {
+                    if let Some(close_par) = s[after_br + 1..].find(')') {
+                        out.push_str(&s[i + 1..i + 1 + close_br]);
+                        i = after_br + 1 + close_par + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn unwrap_formatting_for_split(s: &str, is_latex: bool) -> String {
+    if is_latex {
+        let mut out = s.to_string();
+        for cmd in [
+            "\\textbf{",
+            "\\emph{",
+            "\\textit{",
+            "\\texttt{",
+            "\\textsc{",
+            "\\underline{",
+            "\\textrm{",
+            "\\textsf{",
+            "\\mbox{",
+        ] {
+            out = replace_latex_cmd_balanced(&out, cmd, "", "");
+        }
+        collapse_ws(&out)
+    } else {
+        let unlinked = unwrap_markdown_links(s);
+        let stripped = unlinked
+            .replace("**", "")
+            .replace("__", "")
+            .replace("~~", "")
+            .replace('`', "");
+        collapse_ws(&stripped)
+    }
+}
+
+fn to_sentinel_text(sentence: &str, is_latex: bool) -> String {
+    if is_latex {
+        let mut s = sentence.to_string();
+        for cmd in [
+            "citealt",
+            "citealp",
+            "citeauthor",
+            "citeyear",
+            "citep",
+            "citet",
+            "cite",
+            "autoref",
+            "pageref",
+            "eqref",
+            "Cref",
+            "cref",
+            "ref",
+            "footnote",
+        ] {
+            s = replace_latex_cmd_with_opt_args(&s, cmd, &DYNAMIC_MARK.to_string());
+        }
+        s = replace_inline_math_with_sentinel(&s);
+        s = s
+            .replace("\\%", "%")
+            .replace("\\&", "&")
+            .replace("\\_", "_")
+            .replace("\\#", "#")
+            .replace("\\$", "$")
+            .replace("\\,", " ")
+            .replace("\\;", " ")
+            .replace("\\!", "")
+            .replace("\\xspace", "")
+            .replace("\\LaTeX", "LaTeX")
+            .replace("\\TeX", "TeX")
+            .replace("\\S", "§")
+            .replace("---", "—")
+            .replace("--", "–")
+            .replace("``", "\"")
+            .replace("''", "\"")
+            .replace('~', " ");
+        collapse_ws(&s)
+    } else {
+        let mut s = replace_inline_math_with_sentinel(sentence);
+        s = s.replace('*', "");
+        collapse_ws(&s)
+    }
+}
+
+fn split_raw_sentences(unwrapped: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let bytes = unwrapped.as_bytes();
+    let mut i = 0;
+    let mut brace_depth = 0usize;
+    let mut in_math = false;
+
+    while i < bytes.len() {
+        let ch = unwrapped[i..].chars().next().unwrap();
+        let next_i = i + ch.len_utf8();
+
+        if ch == '$' && (i == 0 || bytes[i - 1] != b'\\') {
+            in_math = !in_math;
+            cur.push(ch);
+            i = next_i;
+            continue;
+        }
+        if !in_math {
+            if ch == '{' && (i == 0 || bytes[i - 1] != b'\\') {
+                brace_depth += 1;
+            } else if ch == '}' && (i == 0 || bytes[i - 1] != b'\\') {
+                brace_depth = brace_depth.saturating_sub(1);
+            }
+        }
+
+        cur.push(ch);
+
+        if !in_math && brace_depth == 0 {
+            let is_cjk_end = matches!(ch, '。' | '？' | '！');
+            let is_latin_end = matches!(ch, '.' | '?' | '!')
+                && (next_i >= bytes.len() || bytes[next_i].is_ascii_whitespace())
+                && !is_non_sentence_period(&cur);
+
+            if is_cjk_end || is_latin_end {
+                let trimmed = cur.trim().to_string();
+                if !trimmed.is_empty() {
+                    out.push(trimmed);
+                }
+                cur.clear();
+                let mut j = next_i;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                i = j;
+                continue;
+            }
+        }
+        i = next_i;
+    }
+
+    let tail = cur.trim();
+    if !tail.is_empty() {
+        out.push(tail.to_string());
+    }
+    out
+}
+
+fn prepare_block_sentences(block: &DocBlock, is_latex: bool) -> Vec<PreparedSentence> {
+    let Some(prose) = extract_prose_from_block(block, is_latex) else {
+        return Vec::new();
+    };
+    let unwrapped = unwrap_formatting_for_split(&prose, is_latex);
+    split_raw_sentences(&unwrapped)
+        .into_iter()
+        .map(|raw_sent| {
+            let sentinel = to_sentinel_text(&raw_sent, is_latex);
+            let display = if is_latex {
+                collapse_ws(&clean_latex_inline_text(&raw_sent))
+            } else {
+                collapse_ws(&raw_sent)
+            };
+            PreparedSentence {
+                compare_key: collapse_ws(&raw_sent),
+                sentinel_text: sentinel,
+                display_text: display,
+            }
+        })
+        .collect()
+}
+
+fn sentence_word_set(s: &str) -> std::collections::HashSet<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 2)
+        .map(|w| w.to_lowercase())
+        .collect()
+}
+
+fn sentence_similarity(a: &str, b: &str) -> f64 {
+    let sa = sentence_word_set(a);
+    let sb = sentence_word_set(b);
+    if sa.is_empty() || sb.is_empty() {
+        return 0.0;
+    }
+    let inter = sa.intersection(&sb).count() as f64;
+    let denom = sa.len().min(sb.len()) as f64;
+    inter / denom
+}
+
+fn build_preview_highlight(
+    id: usize,
+    kind: &str,
+    block: &DocBlock,
+    sentences: &[PreparedSentence],
+    idx: usize,
+) -> Option<PreviewHighlight> {
+    let sent = &sentences[idx];
+    let sentinel = sent.sentinel_text.trim();
+    if sentinel.is_empty() {
+        return None;
+    }
+
+    let raw_parts: Vec<&str> = sentinel.split(DYNAMIC_MARK).collect();
+    let has_dynamic = raw_parts.len() > 1;
+    let first_alnum_count = raw_parts
+        .first()
+        .map(|p| p.chars().filter(|c| c.is_alphanumeric()).count())
+        .unwrap_or(0);
+    let last_alnum_count = raw_parts
+        .last()
+        .map(|p| p.chars().filter(|c| c.is_alphanumeric()).count())
+        .unwrap_or(0);
+
+    let starts_with_dynamic = has_dynamic && first_alnum_count < 2;
+    let ends_with_dynamic = has_dynamic && last_alnum_count < 2;
+
+    let anchors: Vec<String> = raw_parts
+        .into_iter()
+        .map(|p| p.trim())
+        .filter(|p| p.chars().filter(|c| c.is_alphanumeric()).count() >= 2)
+        .map(|p| p.to_string())
+        .collect();
+
+    if anchors.is_empty() {
+        return None;
+    }
+
+    let strip_sentinels = |s: &str| collapse_ws(&s.replace(DYNAMIC_MARK, " "));
+    let context_before = if idx > 0 {
+        let prev = strip_sentinels(&sentences[idx - 1].sentinel_text);
+        let chars: Vec<char> = prev.chars().collect();
+        let take = chars.len().min(42);
+        let slice: String = chars[chars.len() - take..].iter().collect();
+        (!slice.trim().is_empty()).then(|| slice.trim().to_string())
+    } else {
+        None
+    };
+    let context_after = if idx + 1 < sentences.len() {
+        let next = strip_sentinels(&sentences[idx + 1].sentinel_text);
+        let slice: String = next.chars().take(42).collect();
+        (!slice.trim().is_empty()).then(|| slice.trim().to_string())
+    } else {
+        None
+    };
+
+    Some(PreviewHighlight {
+        id,
+        kind: kind.to_string(),
+        new_line_start: block.line_start,
+        new_line_end: block.line_end,
+        section: block.section.clone(),
+        text: sent.display_text.clone(),
+        anchors,
+        starts_with_dynamic,
+        ends_with_dynamic,
+        context_before,
+        context_after,
+    })
+}
+
+fn collect_added_block_highlights(
+    nb: &DocBlock,
+    is_latex: bool,
+    out: &mut Vec<PreviewHighlight>,
+    next_id: &mut usize,
+) {
+    let sents = prepare_block_sentences(nb, is_latex);
+    for idx in 0..sents.len() {
+        if let Some(hl) = build_preview_highlight(*next_id, "added", nb, &sents, idx) {
+            out.push(hl);
+            *next_id += 1;
+        }
+    }
+}
+
+fn collect_modified_block_highlights(
+    ob: &DocBlock,
+    nb: &DocBlock,
+    is_latex: bool,
+    out: &mut Vec<PreviewHighlight>,
+    next_id: &mut usize,
+) {
+    let old_sents = prepare_block_sentences(ob, is_latex);
+    let new_sents = prepare_block_sentences(nb, is_latex);
+    if new_sents.is_empty() {
+        return;
+    }
+    let old_keys: Vec<&str> = old_sents.iter().map(|s| s.compare_key.as_str()).collect();
+    let new_keys: Vec<&str> = new_sents.iter().map(|s| s.compare_key.as_str()).collect();
+    let diff = TextDiff::from_slices(&old_keys, &new_keys);
+
+    for op in diff.ops() {
+        match op {
+            similar::DiffOp::Equal { .. } | similar::DiffOp::Delete { .. } => {}
+            similar::DiffOp::Insert {
+                new_index, new_len, ..
+            } => {
+                for offset in 0..*new_len {
+                    let idx = *new_index + offset;
+                    if let Some(hl) = build_preview_highlight(*next_id, "added", nb, &new_sents, idx)
+                    {
+                        out.push(hl);
+                        *next_id += 1;
+                    }
+                }
+            }
+            similar::DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => {
+                for offset in 0..*new_len {
+                    let idx = *new_index + offset;
+                    let new_key = &new_sents[idx].compare_key;
+                    let max_sim = (0..*old_len)
+                        .map(|oi| sentence_similarity(&old_sents[*old_index + oi].compare_key, new_key))
+                        .fold(0.0_f64, f64::max);
+                    // When replacing 1-to-1 (e.g. concise rewrite of a single sentence), treat as "modified";
+                    // when extra new sentences are inserted with low lexical overlap, mark as "added".
+                    let kind = if (*old_len == 1 && *new_len == 1) || max_sim >= 0.22 {
+                        "modified"
+                    } else {
+                        "added"
+                    };
+                    if let Some(hl) = build_preview_highlight(*next_id, kind, nb, &new_sents, idx) {
+                        out.push(hl);
+                        *next_id += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1247,5 +1827,73 @@ mod tests {
         assert!(html.contains("<strong>Serial GPU underutilization.</strong>"));
         // Should coalesce into a single replacement arrow, not 6 choppy arrows
         assert_eq!(html.matches("diff-arrow").count(), 1);
+    }
+
+    #[test]
+    fn extracts_preview_highlights_for_added_and_modified_latex_sentences_only() {
+        let old = concat!(
+            "\\section{Introduction}\n\n",
+            "Sentence A stays. Sentence B stays. Sentence C will be deleted.\n\n",
+            "We present \\textbf{TwinVLA}, a serving engine. TwinVLA exploits an observation: GPUs saturate early. Old tail sentence adapts overlap depth.\n\n",
+            "  \\item \\textbf{End-to-End Validation (\\S\\ref{sec:eval}).} On an RTX 4090 D serving $\\pi_{0.5}$ (Figure~\\ref{fig:1}b), TwinVLA cuts latency.\n",
+        );
+        let new = concat!(
+            "\\section{Introduction}\n\n",
+            "Sentence A stays. Sentence B stays.\n\n",
+            "We present \\textbf{TwinVLA}, a serving engine. Building on the simple fact that GPUs saturate early, TwinVLA budgets three layers (\\S\\ref{sec:design}). Specifically, it adds a brand new sentence about streaming hints and register pacing. Combined with carry graphs, the new tail sentence adapts overlap depth.\n\n",
+            "  \\item \\textbf{End-to-End Evaluation (\\S\\ref{sec:eval}).} On an NVIDIA RTX 4090 D serving $\\pi_{0.5}$ (Figure~\\ref{fig:1}b), TwinVLA lowers latency.\n",
+        );
+
+        let res = compute_diff_with_options(old, new, None, true);
+        let hls = &res.preview_highlights;
+
+        // Pure-deletion paragraph (line 3) must produce ZERO highlights!
+        assert!(
+            !hls.iter().any(|h| h.new_line_start == 3),
+            "deleted-only paragraph must not highlight unchanged sentences: {hls:?}"
+        );
+        // Unchanged first sentence of line 5 ("We present TwinVLA...") must NOT be highlighted!
+        assert!(
+            !hls.iter().any(|h| h.text.contains("We present TwinVLA")),
+            "unchanged sentence must not be highlighted: {hls:?}"
+        );
+
+        // Line 5: 3 changed sentences (modified, added, modified)
+        let l5: Vec<_> = hls.iter().filter(|h| h.new_line_start == 5).collect();
+        assert_eq!(l5.len(), 3, "expected 3 changed sentences on line 5: {l5:?}");
+        assert_eq!(l5[0].kind, "modified");
+        assert!(l5[0].ends_with_dynamic);
+        assert_eq!(l5[1].kind, "added");
+        assert!(l5[1].text.contains("streaming hints"));
+        assert_eq!(l5[2].kind, "modified");
+
+        // Line 7: item heading + body sentence
+        let l7: Vec<_> = hls.iter().filter(|h| h.new_line_start == 7).collect();
+        assert_eq!(l7.len(), 2, "expected 2 sentences in modified \\item: {l7:?}");
+        assert_eq!(l7[0].anchors, vec!["End-to-End Evaluation (§"]);
+        assert!(l7[0].ends_with_dynamic);
+        assert!(l7[0]
+            .context_after
+            .as_deref()
+            .unwrap_or("")
+            .contains("On an NVIDIA RTX 4090 D"));
+        assert_eq!(l7[1].anchors.len(), 3);
+        assert!(l7[1].anchors[0].contains("On an NVIDIA RTX 4090 D serving"));
+        assert!(l7[1].anchors[2].contains("TwinVLA lowers latency."));
+    }
+
+    #[test]
+    fn extracts_preview_highlights_for_markdown_added_and_modified_blocks() {
+        let old = "# Plan\n\nKeep this sentence. Old second sentence.\n";
+        let new = "# Plan\n\nKeep this sentence. Updated second sentence.\n\nBrand new paragraph here.\n";
+        let res = compute_diff(old, new);
+        let hls = &res.preview_highlights;
+        assert_eq!(hls.len(), 2, "expected 1 modified + 1 added sentence: {hls:?}");
+        assert_eq!(hls[0].kind, "modified");
+        assert_eq!(hls[0].text, "Updated second sentence.");
+        assert_eq!(hls[0].new_line_start, 3);
+        assert_eq!(hls[1].kind, "added");
+        assert_eq!(hls[1].text, "Brand new paragraph here.");
+        assert_eq!(hls[1].new_line_start, 5);
     }
 }

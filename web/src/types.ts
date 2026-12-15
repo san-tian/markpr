@@ -180,10 +180,25 @@ export interface RichDiffBlock {
   html: string;
 }
 
+export interface PreviewHighlight {
+  id: number;
+  kind: 'added' | 'modified' | string;
+  new_line_start: number;
+  new_line_end: number;
+  section?: string | null;
+  text: string;
+  anchors: string[];
+  starts_with_dynamic: boolean;
+  ends_with_dynamic: boolean;
+  context_before?: string | null;
+  context_after?: string | null;
+}
+
 export interface DiffResult {
   stats: { additions: number; deletions: number };
   hunks: SourceDiffHunk[];
   rich_blocks: RichDiffBlock[];
+  preview_highlights?: PreviewHighlight[];
 }
 
 export interface PullDiffResponse {

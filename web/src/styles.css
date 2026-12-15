@@ -726,6 +726,108 @@ a:hover {
   border-bottom-color: rgba(251, 191, 36, 0.7);
 }
 
+/* PR full modified preview: highlight added & modified sentences */
+.md-diff-hl-bar {
+  max-width: 820px;
+  margin: 0 auto 10px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.diff-hl-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-diff-hl-active {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+  border-color: rgba(16, 185, 129, 0.42);
+}
+
+.btn-diff-hl-active:hover {
+  background: rgba(16, 185, 129, 0.2);
+}
+
+[data-theme='dark'] .btn-diff-hl-active {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+.diff-hl-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.diff-hl-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-left: 4px;
+}
+
+.diff-hl-dot:first-child {
+  margin-left: 0;
+}
+
+.diff-hl-dot.is-added {
+  background: rgba(16, 185, 129, 0.35);
+  border: 1px solid #059669;
+}
+
+.diff-hl-dot.is-modified {
+  background: rgba(59, 130, 246, 0.28);
+  border: 1px solid #2563eb;
+}
+
+.prose [data-line-start].has-diff-added {
+  position: relative;
+  box-shadow: -3px 0 0 0 rgba(16, 185, 129, 0.72);
+  padding-left: 12px;
+  margin-left: -12px;
+}
+
+.prose [data-line-start].has-diff-modified {
+  position: relative;
+  box-shadow: -3px 0 0 0 rgba(59, 130, 246, 0.65);
+  padding-left: 12px;
+  margin-left: -12px;
+}
+
+.prose mark.diff-inline-mark {
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.prose mark.diff-inline-mark.is-added {
+  background: rgba(16, 185, 129, 0.2);
+  border-bottom: 1.5px solid rgba(5, 150, 105, 0.58);
+}
+
+.prose mark.diff-inline-mark.is-modified {
+  background: rgba(59, 130, 246, 0.16);
+  border-bottom: 1.5px solid rgba(37, 99, 235, 0.52);
+}
+
+[data-theme='dark'] .prose mark.diff-inline-mark.is-added {
+  background: rgba(16, 185, 129, 0.24);
+  border-bottom-color: rgba(52, 211, 153, 0.7);
+}
+
+[data-theme='dark'] .prose mark.diff-inline-mark.is-modified {
+  background: rgba(59, 130, 246, 0.24);
+  border-bottom-color: rgba(96, 165, 250, 0.72);
+}
+
 .prose [data-line-start].flash-highlight {
   background: var(--accent-soft);
   border-radius: 6px;
@@ -1621,6 +1723,26 @@ a:hover {
   border-left-color: #f59e0b;
 }
 
+.latex-source-line.is-diff-added {
+  background: rgba(16, 185, 129, 0.12);
+  border-left: 3px solid #10b981;
+}
+
+.latex-source-line.is-diff-modified {
+  background: rgba(59, 130, 246, 0.1);
+  border-left: 3px solid #3b82f6;
+}
+
+[data-theme='dark'] .latex-source-line.is-diff-added {
+  background: rgba(16, 185, 129, 0.16);
+  border-left-color: #34d399;
+}
+
+[data-theme='dark'] .latex-source-line.is-diff-modified {
+  background: rgba(59, 130, 246, 0.16);
+  border-left-color: #60a5fa;
+}
+
 .latex-source-ln {
   flex-shrink: 0;
   width: 52px;
@@ -1700,11 +1822,45 @@ a:hover {
   display: block;
 }
 
-.pdf-staged-layer {
+.pdf-diff-layer {
   position: absolute;
   inset: 0;
   pointer-events: none;
   z-index: 1;
+}
+
+.pdf-diff-rect {
+  position: absolute;
+  border-radius: 2px;
+  mix-blend-mode: multiply;
+  transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+
+.pdf-diff-rect.is-added {
+  background: rgba(16, 185, 129, 0.2);
+  border-bottom: 1.5px solid rgba(5, 150, 105, 0.56);
+}
+
+.pdf-diff-rect.is-modified {
+  background: rgba(59, 130, 246, 0.15);
+  border-bottom: 1.5px solid rgba(37, 99, 235, 0.5);
+}
+
+.pdf-diff-rect.is-added.is-flashing {
+  background: rgba(16, 185, 129, 0.4);
+  box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.55);
+}
+
+.pdf-diff-rect.is-modified.is-flashing {
+  background: rgba(59, 130, 246, 0.34);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.55);
+}
+
+.pdf-staged-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
 }
 
 .pdf-staged-rect {

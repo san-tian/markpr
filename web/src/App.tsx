@@ -676,6 +676,8 @@ export default function App() {
 
   const activeDiffResult: DiffResult | null =
     draftDiff ?? pullDiff?.diff ?? null;
+  const activePreviewHighlights =
+    activePrDetail && !draftDiff ? pullDiff?.diff.preview_highlights : undefined;
   const activeDiffTitle = draftDiff
     ? `本地未提交草稿对比 · ${activeFilePath}`
     : activePrDetail && activeFilePath
@@ -968,6 +970,7 @@ export default function App() {
                 latexAvailable={Boolean(serverConfig?.latex_available)}
                 annotations={annotations}
                 stagedAnnotations={stagedAnnotations}
+                diffHighlights={activePreviewHighlights}
                 focusedLine={focusedLine}
                 focusedHeading={focusedHeading}
                 onJumpToEdit={(line) => {
@@ -984,6 +987,7 @@ export default function App() {
                 theme={theme}
                 annotations={annotations}
                 stagedAnnotations={stagedAnnotations}
+                diffHighlights={activePreviewHighlights}
                 focusedLine={focusedLine}
                 onJumpToEdit={(line) => {
                   setJumpToLine(line);
@@ -1118,6 +1122,7 @@ export default function App() {
                         latexAvailable={Boolean(serverConfig?.latex_available)}
                         annotations={annotations}
                         stagedAnnotations={stagedAnnotations}
+                        diffHighlights={activePreviewHighlights}
                         focusedLine={focusedLine}
                         focusedHeading={focusedHeading}
                         onJumpToEdit={(line) => {
@@ -1134,6 +1139,7 @@ export default function App() {
                         theme={theme}
                         annotations={annotations}
                         stagedAnnotations={stagedAnnotations}
+                        diffHighlights={activePreviewHighlights}
                         focusedLine={focusedLine}
                         onJumpToEdit={(line) => {
                           setJumpToLine(line);

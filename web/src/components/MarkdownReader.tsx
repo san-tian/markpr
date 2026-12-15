@@ -1,8 +1,13 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { MessageSquarePlus, Pencil, Plus, X } from 'lucide-react';
+import { Highlighter, MessageSquarePlus, Pencil, Plus, X } from 'lucide-react';
 import { hydrateRenderedMarkdown } from '../renderHydrate';
-import type { SelectionDraft, StagedAnnotation, UnifiedAnnotation } from '../types';
-import { applyInlineStagedMarks, clearInlineStagedMarks } from '../utils/highlights';
+import type { PreviewHighlight, SelectionDraft, StagedAnnotation, UnifiedAnnotation } from '../types';
+import {
+  applyInlineDiffMarks,
+  applyInlineStagedMarks,
+  clearInlineDiffMarks,
+  clearInlineStagedMarks,
+} from '../utils/highlights';
 import { isEnterSubmit } from '../utils/keyboard';
 
 interface Props {
@@ -11,6 +16,7 @@ interface Props {
   theme: 'light' | 'dark';
   annotations: UnifiedAnnotation[];
   stagedAnnotations: StagedAnnotation[];
+  diffHighlights?: PreviewHighlight[];
   focusedLine: number | null;
   onJumpToEdit: (line: number) => void;
   onStageAnnotation: (draft: SelectionDraft, body: string) => void;
@@ -22,6 +28,7 @@ export const MarkdownReader: React.FC<Props> = ({
   theme,
   annotations,
   stagedAnnotations,
+  diffHighlights,
   focusedLine,
   onJumpToEdit,
   onStageAnnotation,
@@ -33,6 +40,7 @@ export const MarkdownReader: React.FC<Props> = ({
   const [composing, setComposing] = useState(false);
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null);
   const [commentBody, setCommentBody] = useState('');
+  const [showDiffHighlights, setShowDiffHighlights] = useState(true);
 
   const [hydratedNonce, setHydratedNonce] = useState(0);
 
@@ -56,21 +64,33 @@ export const MarkdownReader: React.FC<Props> = ({
       .filter((a) => !a.resolved && a.line_start > 0)
       .map((a) => ({ s: a.line_start, e: a.line_end }));
     const stagedRanges = stagedAnnotations.map((a) => ({ s: a.lineStart, e: a.lineEnd }));
+    const activeDiffHighlights = showDiffHighlights && diffHighlights ? diffHighlights : [];
 
     blocks.forEach((b) => {
       const ls = Number(b.getAttribute('data-line-start') || 0);
       const le = Number(b.getAttribute('data-line-end') || ls);
       const hitRemote = remoteRanges.some((r) => r.s <= le && r.e >= ls);
       const hitStaged = stagedRanges.some((r) => r.s <= le && r.e >= ls);
+      const hitDiffAdded = activeDiffHighlights.some(
+        (h) => h.kind === 'added' && h.new_line_start <= le && h.new_line_end >= ls,
+      );
+      const hitDiffModified = activeDiffHighlights.some(
+        (h) => h.kind !== 'added' && h.new_line_start <= le && h.new_line_end >= ls,
+      );
       b.classList.toggle('has-annotation', hitRemote);
       b.classList.toggle('has-staged-annotation', hitStaged);
+      b.classList.toggle('has-diff-added', hitDiffAdded);
+      b.classList.toggle('has-diff-modified', !hitDiffAdded && hitDiffModified);
     });
 
+    // Apply diff highlights first so staged annotation highlights can nest cleanly inside them
+    applyInlineDiffMarks(el, activeDiffHighlights);
     applyInlineStagedMarks(el, stagedAnnotations);
     return () => {
       clearInlineStagedMarks(el);
+      clearInlineDiffMarks(el);
     };
-  }, [annotations, stagedAnnotations, html, hydratedNonce]);
+  }, [annotations, stagedAnnotations, diffHighlights, showDiffHighlights, html, hydratedNonce]);
 
   // Scroll and flash focused line when clicking an annotation card
   useEffect(() => {
@@ -247,6 +267,25 @@ export const MarkdownReader: React.FC<Props> = ({
 
   return (
     <div className="doc-scroll" ref={scrollRef}>
+      {diffHighlights && diffHighlights.length > 0 && (
+        <div className="md-diff-hl-bar">
+          <div className="diff-hl-controls">
+            <button
+              className={`btn btn-sm ${showDiffHighlights ? 'btn-diff-hl-active' : 'btn-ghost'}`}
+              onClick={() => setShowDiffHighlights((v) => !v)}
+              title="在改后完整预览中高亮 PR 新增与修改的句子"
+            >
+              <Highlighter size={12} /> 改动高亮 ({diffHighlights.length})
+            </button>
+            {showDiffHighlights && (
+              <span className="diff-hl-legend">
+                <span className="diff-hl-dot is-added" />新增
+                <span className="diff-hl-dot is-modified" />修改
+              </span>
+            )}
+          </div>
+        </div>
+      )}
       <article className="doc-paper">
         <div
           ref={containerRef}
