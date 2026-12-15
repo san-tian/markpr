@@ -98,13 +98,13 @@ a:hover {
 }
 
 .topbar {
-  height: 50px;
+  height: 42px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 0 14px;
+  gap: 10px;
+  padding: 0 12px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
   z-index: 20;
@@ -485,25 +485,51 @@ a:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 8px 18px;
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 12px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
-  font-size: 12.5px;
+  font-size: 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.pr-banner::-webkit-scrollbar {
+  display: none;
 }
 
 .pr-banner-left {
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.pr-banner-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.pr-banner-meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .pr-banner-actions {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .doc-scroll {
@@ -778,6 +804,19 @@ a:hover {
   margin-left: 0;
 }
 
+.diff-hl-inline-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 2px;
+}
+
+.diff-hl-inline-dots .diff-hl-dot {
+  width: 6px;
+  height: 6px;
+  margin-left: 0;
+}
+
 .diff-hl-dot.is-added {
   background: rgba(16, 185, 129, 0.35);
   border: 1px solid #059669;
@@ -998,8 +1037,8 @@ a:hover {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 14px;
+  gap: 6px;
+  padding: 4px 10px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
 }
@@ -1562,11 +1601,33 @@ a:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 14px;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-height: 36px;
+  padding: 4px 10px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.latex-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.latex-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.latex-toolbar-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .latex-log-drawer {
@@ -1665,7 +1726,7 @@ a:hover {
   min-width: 0;
   overflow: auto;
   background: var(--bg-canvas);
-  padding: 18px 0 64px;
+  padding: 8px 0 48px;
 }
 
 .latex-pdf-scroll.is-pan-mode {
@@ -1783,10 +1844,10 @@ a:hover {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 18px;
+  gap: 12px;
   min-width: 100%;
   width: max-content;
-  padding: 0 20px;
+  padding: 0 16px;
   box-sizing: border-box;
 }
 
@@ -1794,7 +1855,7 @@ a:hover {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
   margin-inline: auto;
   flex-shrink: 0;
 }

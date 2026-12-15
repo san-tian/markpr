@@ -764,85 +764,83 @@ export const LatexReader: React.FC<Props> = ({
 
   return (
     <div className="latex-shell">
-      {/* LaTeX Reader Toolbar */}
+      {/* Compact Single-Row LaTeX Reader Toolbar */}
       <div className="latex-toolbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span className="pill pill-accent" title="LaTeX 实时编译排版">
-            LaTeX
-          </span>
+        <div className="latex-toolbar-group">
           {compiling ? (
-            <span className="pill" style={{ gap: 5 }}>
-              <Loader2 size={12} className="spin-icon" /> 正在编译 PDF...
+            <span className="pill" style={{ gap: 4 }}>
+              <Loader2 size={11} className="spin-icon" /> 编译中...
             </span>
           ) : compileResult?.ok ? (
-            <>
-              <span className="pill pill-success" title="论文编译总页数">
-                <CheckCircle2 size={12} /> {totalPages} 页
-              </span>
-              {totalPages > 0 && viewMode !== 'source' && (
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  第 {currentPage} / {totalPages} 页
-                </span>
-              )}
-              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                {compileResult.cached
+            <span
+              className="pill pill-success"
+              title={`LaTeX 已编译 · 共 ${totalPages} 页 · ${
+                compileResult.cached
                   ? '缓存命中'
-                  : `${(compileResult.compile_ms / 1000).toFixed(1)}s`}
-              </span>
-            </>
+                  : `${(compileResult.compile_ms / 1000).toFixed(1)}s`
+              }`}
+            >
+              <CheckCircle2 size={11} />
+              {totalPages > 0 && viewMode !== 'source'
+                ? `${currentPage}/${totalPages} 页`
+                : `${totalPages} 页`}
+            </span>
           ) : compileResult && !compileResult.ok ? (
             <span className="pill pill-error">
-              <AlertTriangle size={12} /> 编译出错 ({errCount})
+              <AlertTriangle size={11} /> 出错 ({errCount})
             </span>
           ) : !latexAvailable ? (
-            <span className="pill pill-warn">服务端未安装 Tectonic 编译器</span>
-          ) : null}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          {diffHighlights && diffHighlights.length > 0 && (
-            <div className="diff-hl-controls">
-              <button
-                className={`btn btn-sm ${showDiffHighlights ? 'btn-diff-hl-active' : 'btn-ghost'}`}
-                onClick={() => setShowDiffHighlights((v) => !v)}
-                title="在改后完整预览中高亮 PR 新增与修改的句子"
-              >
-                <Highlighter size={12} /> 改动高亮 ({diffHighlights.length})
-              </button>
-              {showDiffHighlights && (
-                <span className="diff-hl-legend">
-                  <span className="diff-hl-dot is-added" />新增
-                  <span className="diff-hl-dot is-modified" />修改
-                </span>
-              )}
-            </div>
+            <span className="pill pill-warn">无编译器</span>
+          ) : (
+            <span className="pill pill-accent">LaTeX</span>
           )}
 
+          {diffHighlights && diffHighlights.length > 0 && (
+            <button
+              className={`btn btn-sm ${showDiffHighlights ? 'btn-diff-hl-active' : 'btn-ghost'}`}
+              onClick={() => setShowDiffHighlights((v) => !v)}
+              title="切换 PR 改动句高亮（绿=新增，蓝=修改）"
+            >
+              <Highlighter size={12} /> 高亮 {diffHighlights.length}
+              {showDiffHighlights && (
+                <span className="diff-hl-inline-dots" aria-hidden="true">
+                  <span className="diff-hl-dot is-added" />
+                  <span className="diff-hl-dot is-modified" />
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+
+        <div className="latex-toolbar-group">
           <div className="segmented">
             <button
               className={viewMode === 'pdf' ? 'active' : ''}
               onClick={() => setViewMode('pdf')}
               disabled={!latexAvailable}
+              title="PDF 排版预览"
             >
-              <FileText size={12} /> PDF 排版
+              <FileText size={12} /> PDF
             </button>
             <button
               className={viewMode === 'split' ? 'active' : ''}
               onClick={() => setViewMode('split')}
               disabled={!latexAvailable}
+              title="源码与 PDF 双栏对照"
             >
-              <Columns2 size={12} /> 双栏对照
+              <Columns2 size={12} /> 对照
             </button>
             <button
               className={viewMode === 'source' ? 'active' : ''}
               onClick={() => setViewMode('source')}
+              title="查看 LaTeX 源码"
             >
               <Code2 size={12} /> 源码
             </button>
           </div>
 
           {viewMode !== 'source' && compileResult?.ok && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+            <div className="latex-toolbar-zoom">
               <button
                 className="btn btn-sm btn-ghost btn-icon"
                 title="缩小"
@@ -859,7 +857,7 @@ export const LatexReader: React.FC<Props> = ({
                 className={`btn btn-sm ${zoom === 'fit' ? 'btn-primary' : 'btn-ghost'}`}
                 title="适应窗口宽度"
                 onClick={() => setZoom('fit')}
-                style={{ minWidth: 52, padding: '4px 6px' }}
+                style={{ minWidth: 46, padding: '3px 6px' }}
               >
                 {zoom === 'fit' ? (
                   <>
@@ -882,7 +880,7 @@ export const LatexReader: React.FC<Props> = ({
                 <ZoomIn size={13} />
               </button>
               <button
-                className={`btn btn-sm ${panMode ? 'btn-primary' : 'btn-ghost'}`}
+                className={`btn btn-sm btn-icon ${panMode ? 'btn-primary' : 'btn-ghost'}`}
                 title="抓手拖动查看（也可随时按住空格键或鼠标中键拖动）"
                 onClick={() => {
                   setPanMode((v) => !v);
@@ -890,25 +888,24 @@ export const LatexReader: React.FC<Props> = ({
                   setComposing(false);
                 }}
               >
-                <Hand size={12} /> 拖动
+                <Hand size={13} />
               </button>
             </div>
           )}
 
           {compileResult && (
             <button
-              className={`btn btn-sm ${showLog ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${showLog ? 'btn-primary' : 'btn-ghost'}`}
               onClick={() => setShowLog((s) => !s)}
               title="查看编译日志与排版警告"
             >
               <Terminal size={12} />
-              日志
               {errCount > 0 ? (
-                <span className="pill pill-error" style={{ padding: '0 5px' }}>
+                <span className="pill pill-error" style={{ padding: '0 4px' }}>
                   {errCount}
                 </span>
               ) : warnCount > 0 ? (
-                <span className="pill pill-warn" style={{ padding: '0 5px' }}>
+                <span className="pill pill-warn" style={{ padding: '0 4px' }}>
                   {warnCount}
                 </span>
               ) : null}
@@ -917,7 +914,7 @@ export const LatexReader: React.FC<Props> = ({
 
           {latexAvailable && (
             <button
-              className="btn btn-sm"
+              className="btn btn-sm btn-ghost btn-icon"
               onClick={() => {
                 void (async () => {
                   const refChanged = onBeforeRecompile ? await onBeforeRecompile() : false;
@@ -929,17 +926,17 @@ export const LatexReader: React.FC<Props> = ({
               disabled={compiling}
               title="同步最新提交并重新编译 LaTeX"
             >
-              <RefreshCw size={12} className={compiling ? 'spin-icon' : ''} /> 编译
+              <RefreshCw size={12} className={compiling ? 'spin-icon' : ''} />
             </button>
           )}
 
           {compileResult?.ok && compileResult.pdf_url && (
             <button
-              className="btn btn-sm btn-primary"
+              className="btn btn-sm btn-primary btn-icon"
               onClick={() => void handleDownloadPdf()}
               title="下载编译好的 PDF"
             >
-              <Download size={12} /> PDF
+              <Download size={12} />
             </button>
           )}
         </div>

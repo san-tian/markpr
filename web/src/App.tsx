@@ -959,14 +959,18 @@ export default function App() {
         )}
 
         <main className="main-pane">
-          {/* Active PR Action Banner */}
+          {/* Active PR Action Banner (compact single-row bar) */}
           {activePrDetail && (
             <div className="pr-banner">
-              <div className="pr-banner-left">
-                <span className="pill pill-accent">PR #{activePrDetail.pr.number}</span>
-                <strong>{activePrDetail.pr.title}</strong>
-                <span style={{ color: 'var(--text-muted)' }}>
-                  {activePrDetail.pr.head.ref} → {activePrDetail.pr.base.ref} ·{' '}
+              <div
+                className="pr-banner-left"
+                title={`PR #${activePrDetail.pr.number}: ${activePrDetail.pr.title} (${activePrDetail.pr.head.ref} → ${activePrDetail.pr.base.ref} · ${activePrDetail.commits.length} commits)`}
+              >
+                <span className="pill pill-accent" style={{ flexShrink: 0 }}>
+                  PR #{activePrDetail.pr.number}
+                </span>
+                <span className="pr-banner-title">{activePrDetail.pr.title}</span>
+                <span className="pr-banner-meta">
                   {activePrDetail.commits.length} commits
                 </span>
               </div>
@@ -978,8 +982,9 @@ export default function App() {
                       setPrSplitPreview(false);
                       setMode('diff');
                     }}
+                    title="仅看改动 Diff"
                   >
-                    <FileDiff size={12} /> 改动 Diff
+                    <FileDiff size={12} /> Diff
                   </button>
                   <button
                     className={mode === 'read' ? 'active' : ''}
@@ -989,7 +994,7 @@ export default function App() {
                     }}
                     title="查看此 PR 修改后的完整渲染版 / 编译 PDF"
                   >
-                    <Eye size={12} /> 改后完整预览
+                    <Eye size={12} /> 完整预览
                   </button>
                   <button
                     className={mode === 'diff' && prSplitPreview ? 'active' : ''}
@@ -999,32 +1004,38 @@ export default function App() {
                     }}
                     title="左侧看句内修订 Diff，右侧同步看改后完整预览"
                   >
-                    <Columns2 size={12} /> Diff + 预览
+                    <Columns2 size={12} /> 分屏
                   </button>
                 </div>
                 <button
-                  className="btn btn-sm"
+                  className="btn btn-sm btn-icon"
                   onClick={() => void refreshActivePr()}
                   disabled={refreshingPr}
                   title="拉取此 PR 最新提交、Diff 与完整预览高亮"
                 >
-                  <RefreshCw size={12} className={refreshingPr ? 'spin-icon' : ''} /> 刷新
+                  <RefreshCw size={12} className={refreshingPr ? 'spin-icon' : ''} />
                 </button>
                 <button
                   className="btn btn-sm"
                   onClick={() => void handlePrVerdict('REQUEST_CHANGES')}
+                  title="Request Changes（提交修改意见）"
                 >
-                  <MessageSquareWarning size={13} /> Request Changes
+                  <MessageSquareWarning size={12} /> 退回
                 </button>
                 <button
                   className="btn btn-sm btn-success"
                   onClick={() => void handlePrVerdict('APPROVED')}
+                  title="Approve（通过评审）"
                 >
-                  <Check size={13} /> Approve
+                  <Check size={12} /> Approve
                 </button>
                 {activePrDetail.pr.state === 'open' && !activePrDetail.pr.merged && (
-                  <button className="btn btn-sm btn-primary" onClick={() => void handleMergePr()}>
-                    <GitMerge size={13} /> Merge PR
+                  <button
+                    className="btn btn-sm btn-primary"
+                    onClick={() => void handleMergePr()}
+                    title="Merge PR（合并到目标分支）"
+                  >
+                    <GitMerge size={12} /> Merge
                   </button>
                 )}
               </div>
@@ -1195,12 +1206,14 @@ export default function App() {
 
               {activePrDetail && prSplitPreview && !draftDiff && fileData && (
                 <div className="pr-split-preview-pane">
-                  <div className="pr-split-preview-bar">
-                    <span className="pill pill-add">改后完整预览</span>
-                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                      分支 <code>{activePrDetail.pr.head.ref}</code>
-                    </span>
-                  </div>
+                  {!fileData.is_latex && (
+                    <div className="pr-split-preview-bar">
+                      <span className="pill pill-add">改后完整预览</span>
+                      <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        分支 <code>{activePrDetail.pr.head.ref}</code>
+                      </span>
+                    </div>
+                  )}
                   <div className="pr-split-preview-body">
                     {pullDiff?.is_image && pullDiff.new_image_url ? (
                       <div className="doc-scroll">
