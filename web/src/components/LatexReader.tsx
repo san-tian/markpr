@@ -51,6 +51,7 @@ interface Props {
   onJumpToEdit: (line: number) => void;
   onStageAnnotation: (draft: SelectionDraft, body: string) => void;
   onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
+  onBeforeRecompile?: () => Promise<boolean>;
 }
 
 function normalizeForMatch(s: string): string {
@@ -124,6 +125,7 @@ export const LatexReader: React.FC<Props> = ({
   onJumpToEdit,
   onStageAnnotation,
   onNotify,
+  onBeforeRecompile,
 }) => {
   const [viewMode, setViewMode] = useState<LatexViewMode>('pdf');
   const [zoom, setZoom] = useState<number | 'fit'>('fit');
@@ -916,9 +918,16 @@ export const LatexReader: React.FC<Props> = ({
           {latexAvailable && (
             <button
               className="btn btn-sm"
-              onClick={() => void runCompile()}
+              onClick={() => {
+                void (async () => {
+                  const refChanged = onBeforeRecompile ? await onBeforeRecompile() : false;
+                  if (!refChanged) {
+                    await runCompile();
+                  }
+                })();
+              }}
               disabled={compiling}
-              title="重新编译 LaTeX"
+              title="同步最新提交并重新编译 LaTeX"
             >
               <RefreshCw size={12} className={compiling ? 'spin-icon' : ''} /> 编译
             </button>

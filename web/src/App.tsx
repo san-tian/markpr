@@ -16,6 +16,7 @@ import {
   PanelLeft,
   PanelRight,
   Pencil,
+  RefreshCw,
   Save,
   Sun,
 } from 'lucide-react';
@@ -102,6 +103,8 @@ export default function App() {
   const [pullDiff, setPullDiff] = useState<PullDiffResponse | null>(null);
   const [roundBaseSha, setRoundBaseSha] = useState<string>('');
   const [prSplitPreview, setPrSplitPreview] = useState(false);
+  const [refreshingPr, setRefreshingPr] = useState(false);
+  const lastAutoSyncRef = useRef<number>(0);
 
   // Active document state
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
@@ -338,6 +341,7 @@ export default function App() {
 
   const handleSelectPr = async (pr: GiteaPullRequest) => {
     if (!selectedRepo) return;
+    const isSamePr = activePrDetail?.pr.number === pr.number;
     try {
       const detail = await api.getPullDetail(
         conn,
@@ -346,15 +350,28 @@ export default function App() {
         pr.number,
       );
       setActivePrDetail(detail);
-      setRoundBaseSha('');
-      setPrSplitPreview(false);
+      if (!isSamePr) {
+        setRoundBaseSha('');
+        setPrSplitPreview(false);
+      }
       setSidebarTab('pulls');
-      const preferred =
-        detail.files.find((f) => /\.(tex|latex|md|markdown)$/i.test(f.filename)) ||
-        detail.files.find((f) => !/\.(png|jpe?g|gif|webp|bmp|svg|pdf|zip)$/i.test(f.filename)) ||
-        detail.files[0];
-      if (preferred) {
-        await openPrFile(selectedRepo, detail, preferred.filename);
+      const targetPath =
+        (isSamePr &&
+          activeFilePath &&
+          detail.files.some((f) => f.filename === activeFilePath) &&
+          activeFilePath) ||
+        detail.files.find((f) => /\.(tex|latex|md|markdown)$/i.test(f.filename))?.filename ||
+        detail.files.find((f) => !/\.(png|jpe?g|gif|webp|bmp|svg|pdf|zip)$/i.test(f.filename))
+          ?.filename ||
+        detail.files[0]?.filename;
+      if (targetPath) {
+        await openPrFile(
+          selectedRepo,
+          detail,
+          targetPath,
+          isSamePr ? roundBaseSha : undefined,
+          isSamePr,
+        );
       } else {
         await loadAnnotations(selectedRepo, null, pr.number);
       }
@@ -362,6 +379,70 @@ export default function App() {
       notify(err instanceof Error ? err.message : '加载 PR 详情失败');
     }
   };
+
+  const refreshActivePr = useCallback(
+    async (opts?: { silentIfUnchanged?: boolean }): Promise<boolean> => {
+      if (!selectedRepo || !activePrDetail) return false;
+      setRefreshingPr(true);
+      try {
+        const prevSha = activePrDetail.pr.head.sha;
+        const prevCommits = activePrDetail.commits.length;
+        const detail = await api.getPullDetail(
+          conn,
+          selectedRepo.owner.login,
+          selectedRepo.name,
+          activePrDetail.pr.number,
+        );
+        const changed =
+          detail.pr.head.sha !== prevSha || detail.commits.length !== prevCommits;
+        if (opts?.silentIfUnchanged && !changed) {
+          return false;
+        }
+        const targetPath =
+          (activeFilePath &&
+            detail.files.some((f) => f.filename === activeFilePath) &&
+            activeFilePath) ||
+          detail.files.find((f) => /\.(tex|latex|md|markdown)$/i.test(f.filename))?.filename ||
+          detail.files[0]?.filename;
+        if (targetPath) {
+          await openPrFile(selectedRepo, detail, targetPath, roundBaseSha || undefined, true);
+        }
+        setActivePrDetail(detail);
+        if (changed) {
+          notify(`已同步 PR #${detail.pr.number} 最新提交与预览高亮`, 'success');
+        } else if (!opts?.silentIfUnchanged) {
+          notify(`PR #${detail.pr.number} 已是最新状态`, 'info');
+        }
+        return changed;
+      } catch (err) {
+        if (!opts?.silentIfUnchanged) {
+          notify(err instanceof Error ? err.message : '刷新 PR 失败');
+        }
+        return false;
+      } finally {
+        setRefreshingPr(false);
+      }
+    },
+    [selectedRepo, activePrDetail, conn, activeFilePath, roundBaseSha, openPrFile, notify],
+  );
+
+  // Automatically sync open PR diff, PDF, and highlights when returning to this browser tab
+  useEffect(() => {
+    if (!selectedRepo || !activePrDetail) return;
+    const maybeSync = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastAutoSyncRef.current < 3000) return;
+      lastAutoSyncRef.current = now;
+      void refreshActivePr({ silentIfUnchanged: true });
+    };
+    window.addEventListener('focus', maybeSync);
+    document.addEventListener('visibilitychange', maybeSync);
+    return () => {
+      window.removeEventListener('focus', maybeSync);
+      document.removeEventListener('visibilitychange', maybeSync);
+    };
+  }, [selectedRepo, activePrDetail, refreshActivePr]);
 
   const handleSelectIssue = async (issue: GiteaIssue) => {
     if (!selectedRepo) return;
@@ -380,6 +461,9 @@ export default function App() {
   };
 
   const activeRef = activePrDetail ? activePrDetail.pr.head.ref : currentBranch;
+  // Pin LaTeX PDF preview to the PR's exact head commit SHA so new commits always recompile
+  // and stay strictly synchronized with `pullDiff.diff.preview_highlights`.
+  const previewGitRef = activePrDetail ? activePrDetail.pr.head.sha : currentBranch;
   const originalContent = fileData?.file.content ?? '';
   const isDirty = !!fileData && editorText !== originalContent;
 
@@ -862,7 +946,13 @@ export default function App() {
             activeTab={sidebarTab}
             onTabChange={setSidebarTab}
             onRefresh={() => {
-              if (selectedRepo) void loadRepoData(conn, selectedRepo, currentBranch);
+              if (!selectedRepo) return;
+              void loadRepoData(conn, selectedRepo, currentBranch);
+              if (activePrDetail) {
+                void refreshActivePr();
+              } else if (activeFilePath) {
+                void openFile(selectedRepo, activeFilePath, currentBranch);
+              }
             }}
             loading={loadingRepo}
           />
@@ -912,6 +1002,14 @@ export default function App() {
                     <Columns2 size={12} /> Diff + 预览
                   </button>
                 </div>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => void refreshActivePr()}
+                  disabled={refreshingPr}
+                  title="拉取此 PR 最新提交、Diff 与完整预览高亮"
+                >
+                  <RefreshCw size={12} className={refreshingPr ? 'spin-icon' : ''} /> 刷新
+                </button>
                 <button
                   className="btn btn-sm"
                   onClick={() => void handlePrVerdict('REQUEST_CHANGES')}
@@ -965,7 +1063,7 @@ export default function App() {
                 owner={selectedRepo.owner.login}
                 repo={selectedRepo.name}
                 filePath={activeFilePath}
-                gitRef={activeRef}
+                gitRef={previewGitRef}
                 rawContent={fileData.file.content}
                 latexAvailable={Boolean(serverConfig?.latex_available)}
                 annotations={annotations}
@@ -979,6 +1077,7 @@ export default function App() {
                 }}
                 onStageAnnotation={handleStageAnnotation}
                 onNotify={notify}
+                onBeforeRecompile={activePrDetail ? () => refreshActivePr() : undefined}
               />
             ) : fileData.is_markdown && fileData.rendered ? (
               <MarkdownReader
@@ -1117,7 +1216,7 @@ export default function App() {
                         owner={selectedRepo.owner.login}
                         repo={selectedRepo.name}
                         filePath={activeFilePath}
-                        gitRef={activeRef}
+                        gitRef={previewGitRef}
                         rawContent={fileData.file.content}
                         latexAvailable={Boolean(serverConfig?.latex_available)}
                         annotations={annotations}
@@ -1131,6 +1230,7 @@ export default function App() {
                         }}
                         onStageAnnotation={handleStageAnnotation}
                         onNotify={notify}
+                        onBeforeRecompile={activePrDetail ? () => refreshActivePr() : undefined}
                       />
                     ) : fileData.is_markdown && fileData.rendered ? (
                       <MarkdownReader

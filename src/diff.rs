@@ -236,6 +236,30 @@ fn is_latex_structural_line(trimmed: &str) -> bool {
         || trimmed == "]"
 }
 
+fn detect_latex_math_env_end(trimmed: &str) -> Option<&'static str> {
+    for (begin, end) in [
+        ("\\begin{equation*}", "\\end{equation*}"),
+        ("\\begin{equation}", "\\end{equation}"),
+        ("\\begin{align*}", "\\end{align*}"),
+        ("\\begin{align}", "\\end{align}"),
+        ("\\begin{gather*}", "\\end{gather*}"),
+        ("\\begin{gather}", "\\end{gather}"),
+        ("\\begin{multline*}", "\\end{multline*}"),
+        ("\\begin{multline}", "\\end{multline}"),
+        ("\\begin{eqnarray*}", "\\end{eqnarray*}"),
+        ("\\begin{eqnarray}", "\\end{eqnarray}"),
+        ("\\begin{displaymath}", "\\end{displaymath}"),
+    ] {
+        if trimmed.starts_with(begin) {
+            return Some(end);
+        }
+    }
+    if trimmed.starts_with("\\[") {
+        return Some("\\]");
+    }
+    None
+}
+
 fn split_latex_blocks(src: &str) -> Vec<DocBlock> {
     let lines: Vec<&str> = src.lines().collect();
     let mut blocks = Vec::new();
@@ -307,6 +331,30 @@ fn split_latex_blocks(src: &str) -> Vec<DocBlock> {
                 line_start: start + 1,
                 line_end: i,
                 is_opaque: false,
+                section: current_section.clone(),
+            });
+            continue;
+        }
+
+        if let Some(end_marker) = detect_latex_math_env_end(trimmed) {
+            let start = i;
+            if trimmed.contains(end_marker) {
+                i += 1;
+            } else {
+                i += 1;
+                while i < lines.len() {
+                    if lines[i].trim().contains(end_marker) {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            blocks.push(DocBlock {
+                text: lines[start..i].join("\n"),
+                line_start: start + 1,
+                line_end: i,
+                is_opaque: true,
                 section: current_section.clone(),
             });
             continue;
@@ -1895,5 +1943,27 @@ mod tests {
         assert_eq!(hls[1].kind, "added");
         assert_eq!(hls[1].text, "Brand new paragraph here.");
         assert_eq!(hls[1].new_line_start, 5);
+    }
+
+    #[test]
+    fn skips_latex_display_math_environments_from_preview_highlights() {
+        let old = "\\section{Background}\n\nOld text.\n";
+        let new = concat!(
+            "\\section{Background}\n\n",
+            "Responsiveness is governed by reaction latency,\n",
+            "\\begin{equation*}\n",
+            "L_{\\text{react}}^{\\text{mean}} = L + \\frac{T}{2}.\n",
+            "\\end{equation*}\n",
+            "which requires lowering both $L$ and $T$.\n",
+        );
+        let res = compute_diff_with_options(old, new, None, true);
+        assert!(
+            !res.preview_highlights
+                .iter()
+                .any(|h| h.text.contains("\\frac") || h.text.contains("L_{\\text")),
+            "display math must not leak into preview highlights: {:?}",
+            res.preview_highlights
+        );
+        assert_eq!(res.preview_highlights.len(), 2);
     }
 }

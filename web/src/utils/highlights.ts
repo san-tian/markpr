@@ -358,10 +358,33 @@ interface MatchedSpan {
   allowDynamicHead: boolean;
 }
 
+function computePdfBodyStartIdx(map: AlnumCharEntry[], wrapRect: DOMRect): number {
+  const headerCutoff = wrapRect.top + wrapRect.height * 0.082;
+  const checked = new Map<Text, boolean>();
+
+  for (let i = 0; i < map.length; i += 1) {
+    const node = map[i].node;
+    let isBody = checked.get(node);
+    if (isBody === undefined) {
+      const raw = (node.nodeValue || '').trim();
+      if (!raw || /^\d+$/.test(raw)) {
+        isBody = false;
+      } else {
+        const rect = node.parentElement?.getBoundingClientRect();
+        isBody = !rect || rect.bottom > headerCutoff;
+      }
+      checked.set(node, isBody);
+    }
+    if (isBody) return i;
+  }
+  return 0;
+}
+
 function matchAnchoredSpan(
   norm: string,
   hl: PreviewHighlight,
   allowCrossPageFallback: boolean,
+  bodyStartIdx = 0,
 ): MatchedSpan | null {
   const normAnchors = hl.anchors
     .map(normalizeAlnumString)
@@ -466,23 +489,27 @@ function matchAnchoredSpan(
       }
     }
 
-    // Case 2: Sentence finishes near the top of this page (after margin line numbers & running header)
+    // Case 2: Sentence finishes at the very start of this page's body text
+    // (immediately after margin line numbers & running header — never mid-paragraph!)
     const last = normAnchors[normAnchors.length - 1];
     if (last.length >= 24) {
       const probe = last.slice(-20);
-      const headLimit = Math.min(norm.length, 560);
-      const head = norm.slice(0, headLimit);
-      const pos = head.indexOf(probe);
-      if (pos >= 0) {
-        let endIdx = pos + probe.length - 1;
+      const windowStart = Math.max(0, bodyStartIdx);
+      const windowEnd = Math.min(norm.length, windowStart + last.length + 32);
+      const head = norm.slice(windowStart, windowEnd);
+      const relPos = head.indexOf(probe);
+      if (relPos >= 0) {
+        const pos = windowStart + relPos;
+        const endIdx = pos + probe.length - 1;
         let startIdx = pos;
         let anchorCur = last.length - probe.length - 1;
-        while (startIdx > 0 && anchorCur >= 0 && norm[startIdx - 1] === last[anchorCur]) {
+        while (startIdx > windowStart && anchorCur >= 0 && norm[startIdx - 1] === last[anchorCur]) {
           startIdx -= 1;
           anchorCur -= 1;
         }
         const matchedLen = endIdx - startIdx + 1;
-        if (matchedLen >= 20) {
+        // Continuation from previous page MUST begin right at body start (within 6 chars)
+        if (matchedLen >= 20 && startIdx <= windowStart + 6) {
           return {
             startIdx,
             endIdx,
@@ -601,11 +628,12 @@ export function findPdfDiffHighlights(
   if (wrapRect.width <= 0 || wrapRect.height <= 0 || highlights.length === 0) return [];
   const { norm, map, nodes } = indexAlnumTextNodes(textLayer);
   if (!norm || map.length === 0) return [];
+  const bodyStartIdx = computePdfBodyStartIdx(map, wrapRect);
 
   const results: PdfDiffHighlightItem[] = [];
 
   for (const hl of highlights) {
-    const matched = matchAnchoredSpan(norm, hl, true);
+    const matched = matchAnchoredSpan(norm, hl, true, bodyStartIdx);
     if (!matched) continue;
 
     const startEntry = map[matched.startIdx];
