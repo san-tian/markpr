@@ -18,6 +18,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { api } from '../api';
+import { isEnterSubmit } from '../utils/keyboard';
 import type {
   GiteaConnection,
   LatexCompileResult,
@@ -498,13 +499,13 @@ export const LatexReader: React.FC<Props> = ({
                 className="textarea-input"
                 rows={3}
                 autoFocus
-                placeholder="输入批注内容，加入右侧暂存区（⌘/Ctrl + Enter 提交）..."
+                placeholder="输入批注内容（Enter 加入暂存区，Shift+Enter 换行）..."
                 value={commentBody}
                 onChange={(e) => setCommentBody(e.target.value)}
                 onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && commentBody.trim()) {
+                  if (isEnterSubmit(e)) {
                     e.preventDefault();
-                    handleAddToStaging();
+                    if (commentBody.trim()) handleAddToStaging();
                   } else if (e.key === 'Escape') {
                     setComposing(false);
                     setSelection(null);

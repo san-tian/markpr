@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MessageSquarePlus, Pencil, Plus, X } from 'lucide-react';
 import { hydrateRenderedMarkdown } from '../renderHydrate';
 import type { SelectionDraft, StagedAnnotation, UnifiedAnnotation } from '../types';
+import { isEnterSubmit } from '../utils/keyboard';
 
 interface Props {
   html: string;
@@ -305,13 +306,13 @@ export const MarkdownReader: React.FC<Props> = ({
                 className="textarea-input"
                 rows={3}
                 autoFocus
-                placeholder="输入批注内容（Ctrl/Cmd + Enter 加入右侧暂存区）..."
+                placeholder="输入批注内容（Enter 加入暂存区，Shift+Enter 换行）..."
                 value={commentBody}
                 onChange={(e) => setCommentBody(e.target.value)}
                 onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  if (isEnterSubmit(e)) {
                     e.preventDefault();
-                    handleStage();
+                    if (commentBody.trim()) handleStage();
                   } else if (e.key === 'Escape') {
                     setSelection(null);
                     setComposing(false);

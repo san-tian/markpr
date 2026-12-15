@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Code2, FileDiff, MessageSquarePlus, Plus, Send, Sparkles } from 'lucide-react';
 import { hydrateRenderedMarkdown } from '../renderHydrate';
 import type { DiffResult, GiteaPullCommit, RichDiffBlock, SelectionDraft } from '../types';
+import { isEnterSubmit } from '../utils/keyboard';
 
 interface Props {
   diff: DiffResult | null;
@@ -218,13 +219,15 @@ export const DiffViewer: React.FC<Props> = ({
                         className="textarea-input"
                         rows={3}
                         autoFocus
-                        placeholder="写下你的审阅意见（Ctrl/Cmd + Enter 提交到 Gitea PR）..."
+                        placeholder="写下你的审阅意见（Enter 直接发 PR，Shift+Enter 换行）..."
                         value={commentBody}
                         onChange={(e) => setCommentBody(e.target.value)}
                         onKeyDown={(e) => {
-                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                          if (isEnterSubmit(e)) {
                             e.preventDefault();
-                            void submitInlineComment();
+                            if (!submitting && commentBody.trim()) void submitInlineComment();
+                          } else if (e.key === 'Escape' && !submitting) {
+                            setActiveCommentTarget(null);
                           }
                         }}
                       />
@@ -324,13 +327,15 @@ export const DiffViewer: React.FC<Props> = ({
                             className="textarea-input"
                             rows={3}
                             autoFocus
-                            placeholder="输入批注或修改要求..."
+                            placeholder="输入批注或修改要求（Enter 直接发 PR，Shift+Enter 换行）..."
                             value={commentBody}
                             onChange={(e) => setCommentBody(e.target.value)}
                             onKeyDown={(e) => {
-                              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                              if (isEnterSubmit(e)) {
                                 e.preventDefault();
-                                void submitInlineComment();
+                                if (!submitting && commentBody.trim()) void submitInlineComment();
+                              } else if (e.key === 'Escape' && !submitting) {
+                                setActiveCommentTarget(null);
                               }
                             }}
                           />

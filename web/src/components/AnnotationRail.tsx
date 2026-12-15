@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { StagedAnnotation, UnifiedAnnotation } from '../types';
 import { copyTextToClipboard } from '../utils/clipboard';
+import { isEnterSubmit } from '../utils/keyboard';
 
 export type RailTab = 'staging' | 'submitted';
 
@@ -334,6 +335,14 @@ export const AnnotationRail: React.FC<Props> = ({
                   className="text-input"
                   value={issueTitle}
                   onChange={(e) => setIssueTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (isEnterSubmit(e)) {
+                      e.preventDefault();
+                      if (!submittingBatch) void handleConfirmMergedIssue();
+                    } else if (e.key === 'Escape' && !submittingBatch) {
+                      setShowIssueForm(false);
+                    }
+                  }}
                   placeholder="[Doc Review] 论文修改汇总"
                 />
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
@@ -424,8 +433,20 @@ export const AnnotationRail: React.FC<Props> = ({
                         className="textarea-input"
                         rows={3}
                         autoFocus
+                        placeholder="修改批注内容（Enter 保存，Shift+Enter 换行）..."
                         value={editingStagedBody}
                         onChange={(e) => setEditingStagedBody(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (isEnterSubmit(e)) {
+                            e.preventDefault();
+                            if (editingStagedBody.trim()) {
+                              onUpdateStaged(item.id, editingStagedBody.trim());
+                              setEditingStagedId(null);
+                            }
+                          } else if (e.key === 'Escape') {
+                            setEditingStagedId(null);
+                          }
+                        }}
                       />
                       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
                         <button
@@ -594,9 +615,17 @@ export const AnnotationRail: React.FC<Props> = ({
                         className="textarea-input"
                         rows={2}
                         autoFocus
-                        placeholder="回复这条批注（写入 Gitea）..."
+                        placeholder="回复这条批注（Enter 发送，Shift+Enter 换行）..."
                         value={replyText}
                         onChange={(e) => setReplyText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (isEnterSubmit(e)) {
+                            e.preventDefault();
+                            if (!sending && replyText.trim()) void handleSendReply(item);
+                          } else if (e.key === 'Escape' && !sending) {
+                            setReplyingId(null);
+                          }
+                        }}
                       />
                       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
                         <button
