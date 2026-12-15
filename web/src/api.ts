@@ -125,10 +125,10 @@ export const api = {
       },
     ),
 
-  diffRaw: (old_content: string, new_content: string) =>
+  diffRaw: (old_content: string, new_content: string, path?: string) =>
     apiFetch<DiffResult>('/diff', null, {
       method: 'POST',
-      body: JSON.stringify({ old_content, new_content }),
+      body: JSON.stringify({ old_content, new_content, path }),
     }),
 
   saveFile: (

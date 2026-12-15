@@ -176,6 +176,7 @@ export interface RichDiffBlock {
   old_line_end: number | null;
   new_line_start: number | null;
   new_line_end: number | null;
+  section?: string | null;
   html: string;
 }
 

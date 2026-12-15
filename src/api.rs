@@ -15,7 +15,7 @@ use crate::anchor::{
 };
 use crate::assets::serve_static;
 use crate::config::AppConfig;
-use crate::diff::{compute_diff, compute_diff_with_base, DiffResult};
+use crate::diff::{compute_diff_with_options, DiffResult};
 use crate::error::{AppError, Result};
 use crate::gitea::{CreateReviewCommentInput, GiteaClient};
 use crate::latex::{
@@ -275,10 +275,18 @@ async fn get_raw_file(
 struct DiffRawReq {
     old_content: String,
     new_content: String,
+    #[serde(default)]
+    path: Option<String>,
 }
 
 async fn diff_raw(Json(req): Json<DiffRawReq>) -> Json<DiffResult> {
-    Json(compute_diff(&req.old_content, &req.new_content))
+    let is_latex = req.path.as_deref().map(is_latex_path).unwrap_or(false);
+    Json(compute_diff_with_options(
+        &req.old_content,
+        &req.new_content,
+        None,
+        is_latex,
+    ))
 }
 
 async fn list_branches(
@@ -683,8 +691,8 @@ async fn get_pull_file_diff(
         doc_path: q.path.clone(),
         git_ref: Some(head_ref.clone()),
     };
-    let diff = compute_diff_with_base(&old_content, &new_content, Some(&img_base));
     let is_latex = is_latex_path(&q.path);
+    let diff = compute_diff_with_options(&old_content, &new_content, Some(&img_base), is_latex);
     let rendered_new = render_markdown_with_base(&new_content, Some(&img_base));
     let latex_toc = if is_latex {
         Some(extract_latex_toc(&new_content))

@@ -384,7 +384,7 @@ export default function App() {
   const handleOpenDraftDiff = async () => {
     if (!fileData) return;
     try {
-      const res = await api.diffRaw(fileData.file.content, editorText);
+      const res = await api.diffRaw(fileData.file.content, editorText, activeFilePath || undefined);
       setDraftDiff(res);
       setMode('diff');
     } catch (err) {

@@ -39,6 +39,8 @@ pub struct RichDiffBlock {
     pub old_line_end: Option<usize>,
     pub new_line_start: Option<usize>,
     pub new_line_end: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
     pub html: String,
 }
 
@@ -49,17 +51,28 @@ pub struct DiffResult {
     pub rich_blocks: Vec<RichDiffBlock>,
 }
 
+#[allow(dead_code)]
 pub fn compute_diff(old: &str, new: &str) -> DiffResult {
-    compute_diff_with_base(old, new, None)
+    compute_diff_with_options(old, new, None, false)
 }
 
+#[allow(dead_code)]
 pub fn compute_diff_with_base(
     old: &str,
     new: &str,
     image_base: Option<&ImageBase>,
 ) -> DiffResult {
+    compute_diff_with_options(old, new, image_base, false)
+}
+
+pub fn compute_diff_with_options(
+    old: &str,
+    new: &str,
+    image_base: Option<&ImageBase>,
+    is_latex: bool,
+) -> DiffResult {
     let (stats, hunks) = compute_source_diff(old, new);
-    let rich_blocks = compute_rich_diff(old, new, image_base);
+    let rich_blocks = compute_rich_diff(old, new, image_base, is_latex);
     DiffResult {
         stats,
         hunks,
@@ -133,16 +146,190 @@ fn compute_source_diff(old: &str, new: &str) -> (DiffStats, Vec<SourceDiffHunk>)
 }
 
 #[derive(Debug, Clone)]
-struct MdBlock {
+struct DocBlock {
     text: String,
     line_start: usize,
     line_end: usize,
     is_opaque: bool, // fenced code, display math, or table
+    section: Option<String>,
 }
 
-fn split_markdown_blocks(src: &str) -> Vec<MdBlock> {
+fn split_document_blocks(src: &str, is_latex: bool) -> Vec<DocBlock> {
+    if is_latex {
+        split_latex_blocks(src)
+    } else {
+        split_markdown_blocks(src)
+    }
+}
+
+fn extract_latex_brace_arg(line: &str, cmd: &str) -> Option<String> {
+    let idx = line.find(cmd)?;
+    let rest = &line[idx + cmd.len()..];
+    let mut depth = 0usize;
+    let mut start = None;
+    for (i, ch) in rest.char_indices() {
+        match ch {
+            '{' => {
+                if depth == 0 {
+                    start = Some(i + 1);
+                }
+                depth += 1;
+            }
+            '}' => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(s) = start {
+                        return Some(rest[s..i].trim().to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_latex_structural_line(trimmed: &str) -> bool {
+    trimmed.starts_with('%')
+        || trimmed.starts_with("\\documentclass")
+        || trimmed.starts_with("\\usepackage")
+        || trimmed.starts_with("\\begin{")
+        || trimmed.starts_with("\\end{")
+        || trimmed.starts_with("\\section")
+        || trimmed.starts_with("\\subsection")
+        || trimmed.starts_with("\\subsubsection")
+        || trimmed.starts_with("\\caption")
+        || trimmed.starts_with("\\label{")
+        || trimmed.starts_with("\\centering")
+        || trimmed.starts_with("\\includegraphics")
+        || trimmed.starts_with("\\bibliography")
+        || trimmed.starts_with("\\clearpage")
+        || trimmed.starts_with("\\newpage")
+        || trimmed.starts_with("\\appendix")
+        || trimmed.starts_with("\\icml")
+        || trimmed.starts_with("\\printAffiliations")
+        || trimmed.starts_with("\\vskip")
+        || trimmed.starts_with("\\twocolumn")
+        || trimmed == "]"
+}
+
+fn split_latex_blocks(src: &str) -> Vec<DocBlock> {
     let lines: Vec<&str> = src.lines().collect();
     let mut blocks = Vec::new();
+    let mut current_section: Option<String> = None;
+    let mut i = 0;
+
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+
+        // Update section tracker on LaTeX structural headings / environments
+        if trimmed.starts_with("\\begin{abstract}") {
+            current_section = Some("Abstract".to_string());
+            blocks.push(DocBlock {
+                text: lines[i].to_string(),
+                line_start: i + 1,
+                line_end: i + 1,
+                is_opaque: false,
+                section: current_section.clone(),
+            });
+            i += 1;
+            continue;
+        }
+        if trimmed.starts_with("\\end{abstract}") {
+            blocks.push(DocBlock {
+                text: lines[i].to_string(),
+                line_start: i + 1,
+                line_end: i + 1,
+                is_opaque: false,
+                section: current_section.clone(),
+            });
+            current_section = None;
+            i += 1;
+            continue;
+        }
+        if let Some(title) = extract_latex_brace_arg(trimmed, "\\section*")
+            .or_else(|| extract_latex_brace_arg(trimmed, "\\section"))
+            .or_else(|| extract_latex_brace_arg(trimmed, "\\subsection*"))
+            .or_else(|| extract_latex_brace_arg(trimmed, "\\subsection"))
+            .or_else(|| extract_latex_brace_arg(trimmed, "\\subsubsection"))
+        {
+            current_section = Some(clean_latex_inline_text(&title));
+            blocks.push(DocBlock {
+                text: lines[i].to_string(),
+                line_start: i + 1,
+                line_end: i + 1,
+                is_opaque: false,
+                section: current_section.clone(),
+            });
+            i += 1;
+            continue;
+        }
+
+        if trimmed.starts_with("\\item") {
+            let start = i;
+            i += 1;
+            while i < lines.len() {
+                let nt = lines[i].trim();
+                if nt.is_empty() || nt.starts_with("\\item") || is_latex_structural_line(nt) {
+                    break;
+                }
+                i += 1;
+            }
+            blocks.push(DocBlock {
+                text: lines[start..i].join("\n"),
+                line_start: start + 1,
+                line_end: i,
+                is_opaque: false,
+                section: current_section.clone(),
+            });
+            continue;
+        }
+
+        if is_latex_structural_line(trimmed) {
+            blocks.push(DocBlock {
+                text: lines[i].to_string(),
+                line_start: i + 1,
+                line_end: i + 1,
+                is_opaque: false,
+                section: current_section.clone(),
+            });
+            i += 1;
+            continue;
+        }
+
+        // Regular prose paragraph in LaTeX
+        let start = i;
+        i += 1;
+        while i < lines.len() {
+            let nt = lines[i].trim();
+            if nt.is_empty() || nt.starts_with("\\item") || is_latex_structural_line(nt) {
+                break;
+            }
+            i += 1;
+        }
+        blocks.push(DocBlock {
+            text: lines[start..i].join("\n"),
+            line_start: start + 1,
+            line_end: i,
+            is_opaque: false,
+            section: current_section.clone(),
+        });
+    }
+
+    blocks
+}
+
+fn split_markdown_blocks(src: &str) -> Vec<DocBlock> {
+    let lines: Vec<&str> = src.lines().collect();
+    let mut blocks = Vec::new();
+    let mut current_section: Option<String> = None;
     let mut i = 0;
 
     while i < lines.len() {
@@ -154,7 +341,11 @@ fn split_markdown_blocks(src: &str) -> Vec<MdBlock> {
 
         // Fenced code block
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            let fence = if trimmed.starts_with("```") { "```" } else { "~~~" };
+            let fence = if trimmed.starts_with("```") {
+                "```"
+            } else {
+                "~~~"
+            };
             let start = i;
             i += 1;
             while i < lines.len() {
@@ -164,11 +355,12 @@ fn split_markdown_blocks(src: &str) -> Vec<MdBlock> {
                 }
                 i += 1;
             }
-            blocks.push(MdBlock {
+            blocks.push(DocBlock {
                 text: lines[start..i].join("\n"),
                 line_start: start + 1,
                 line_end: i,
                 is_opaque: true,
+                section: current_section.clone(),
             });
             continue;
         }
@@ -188,41 +380,42 @@ fn split_markdown_blocks(src: &str) -> Vec<MdBlock> {
                     i += 1;
                 }
             }
-            blocks.push(MdBlock {
+            blocks.push(DocBlock {
                 text: lines[start..i].join("\n"),
                 line_start: start + 1,
                 line_end: i,
                 is_opaque: true,
+                section: current_section.clone(),
             });
             continue;
         }
 
         // Heading as standalone block
         if trimmed.starts_with('#') {
-            blocks.push(MdBlock {
+            current_section = Some(trimmed.trim_start_matches('#').trim().to_string());
+            blocks.push(DocBlock {
                 text: lines[i].to_string(),
                 line_start: i + 1,
                 line_end: i + 1,
                 is_opaque: false,
+                section: current_section.clone(),
             });
             i += 1;
             continue;
         }
 
         // Table block
-        if trimmed.starts_with('|')
-            && i + 1 < lines.len()
-            && lines[i + 1].trim().contains("---")
-        {
+        if trimmed.starts_with('|') && i + 1 < lines.len() && lines[i + 1].trim().contains("---") {
             let start = i;
             while i < lines.len() && !lines[i].trim().is_empty() && lines[i].contains('|') {
                 i += 1;
             }
-            blocks.push(MdBlock {
+            blocks.push(DocBlock {
                 text: lines[start..i].join("\n"),
                 line_start: start + 1,
                 line_end: i,
                 is_opaque: true,
+                section: current_section.clone(),
             });
             continue;
         }
@@ -243,11 +436,12 @@ fn split_markdown_blocks(src: &str) -> Vec<MdBlock> {
                 }
                 i += 1;
             }
-            blocks.push(MdBlock {
+            blocks.push(DocBlock {
                 text: lines[start..i].join("\n"),
                 line_start: start + 1,
                 line_end: i,
                 is_opaque: false,
+                section: current_section.clone(),
             });
             continue;
         }
@@ -268,11 +462,12 @@ fn split_markdown_blocks(src: &str) -> Vec<MdBlock> {
             }
             i += 1;
         }
-        blocks.push(MdBlock {
+        blocks.push(DocBlock {
             text: lines[start..i].join("\n"),
             line_start: start + 1,
             line_end: i,
             is_opaque: false,
+            section: current_section.clone(),
         });
     }
 
@@ -291,9 +486,24 @@ fn is_list_item(trimmed: &str) -> bool {
     j > 0 && j + 1 < bytes.len() && bytes[j] == b'.' && bytes[j + 1] == b' '
 }
 
-fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Vec<RichDiffBlock> {
-    let old_blocks = split_markdown_blocks(old);
-    let new_blocks = split_markdown_blocks(new);
+fn render_single_block_html(text: &str, image_base: Option<&ImageBase>, is_latex: bool) -> String {
+    if is_latex {
+        let cleaned = clean_latex_inline_text(text);
+        let formatted = format_latex_inline_html(&escape_html(&cleaned));
+        sanitize_html(&format!("<p>{formatted}</p>"))
+    } else {
+        render_markdown_with_base(text, image_base).html
+    }
+}
+
+fn compute_rich_diff(
+    old: &str,
+    new: &str,
+    image_base: Option<&ImageBase>,
+    is_latex: bool,
+) -> Vec<RichDiffBlock> {
+    let old_blocks = split_document_blocks(old, is_latex);
+    let new_blocks = split_document_blocks(new, is_latex);
     let old_texts: Vec<&str> = old_blocks.iter().map(|b| b.text.as_str()).collect();
     let new_texts: Vec<&str> = new_blocks.iter().map(|b| b.text.as_str()).collect();
 
@@ -311,7 +521,6 @@ fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Ve
                 for offset in 0..*len {
                     let ob = &old_blocks[*old_index + offset];
                     let nb = &new_blocks[*new_index + offset];
-                    let rendered = render_markdown_with_base(&nb.text, image_base);
                     out.push(RichDiffBlock {
                         id: next_id,
                         status: "unchanged".into(),
@@ -319,7 +528,8 @@ fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Ve
                         old_line_end: Some(ob.line_end),
                         new_line_start: Some(nb.line_start),
                         new_line_end: Some(nb.line_end),
-                        html: rendered.html,
+                        section: nb.section.clone().or_else(|| ob.section.clone()),
+                        html: render_single_block_html(&nb.text, image_base, is_latex),
                     });
                     next_id += 1;
                 }
@@ -329,7 +539,6 @@ fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Ve
             } => {
                 for offset in 0..*old_len {
                     let ob = &old_blocks[*old_index + offset];
-                    let rendered = render_markdown_with_base(&ob.text, image_base);
                     out.push(RichDiffBlock {
                         id: next_id,
                         status: "removed".into(),
@@ -337,7 +546,8 @@ fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Ve
                         old_line_end: Some(ob.line_end),
                         new_line_start: None,
                         new_line_end: None,
-                        html: rendered.html,
+                        section: ob.section.clone(),
+                        html: render_single_block_html(&ob.text, image_base, is_latex),
                     });
                     next_id += 1;
                 }
@@ -347,7 +557,6 @@ fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Ve
             } => {
                 for offset in 0..*new_len {
                     let nb = &new_blocks[*new_index + offset];
-                    let rendered = render_markdown_with_base(&nb.text, image_base);
                     out.push(RichDiffBlock {
                         id: next_id,
                         status: "added".into(),
@@ -355,7 +564,8 @@ fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Ve
                         old_line_end: None,
                         new_line_start: Some(nb.line_start),
                         new_line_end: Some(nb.line_end),
-                        html: rendered.html,
+                        section: nb.section.clone(),
+                        html: render_single_block_html(&nb.text, image_base, is_latex),
                     });
                     next_id += 1;
                 }
@@ -378,7 +588,8 @@ fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Ve
                             old_line_end: Some(ob.line_end),
                             new_line_start: None,
                             new_line_end: None,
-                            html: render_markdown_with_base(&ob.text, image_base).html,
+                            section: ob.section.clone(),
+                            html: render_single_block_html(&ob.text, image_base, is_latex),
                         });
                         next_id += 1;
                         out.push(RichDiffBlock {
@@ -388,11 +599,12 @@ fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Ve
                             old_line_end: None,
                             new_line_start: Some(nb.line_start),
                             new_line_end: Some(nb.line_end),
-                            html: render_markdown_with_base(&nb.text, image_base).html,
+                            section: nb.section.clone(),
+                            html: render_single_block_html(&nb.text, image_base, is_latex),
                         });
                         next_id += 1;
                     } else {
-                        let merged_html = render_word_diff_block(&ob.text, &nb.text);
+                        let merged_html = render_word_diff_block(&ob.text, &nb.text, is_latex);
                         out.push(RichDiffBlock {
                             id: next_id,
                             status: "modified".into(),
@@ -400,6 +612,7 @@ fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Ve
                             old_line_end: Some(ob.line_end),
                             new_line_start: Some(nb.line_start),
                             new_line_end: Some(nb.line_end),
+                            section: nb.section.clone().or_else(|| ob.section.clone()),
                             html: merged_html,
                         });
                         next_id += 1;
@@ -414,7 +627,8 @@ fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Ve
                         old_line_end: Some(ob.line_end),
                         new_line_start: None,
                         new_line_end: None,
-                        html: render_markdown_with_base(&ob.text, image_base).html,
+                        section: ob.section.clone(),
+                        html: render_single_block_html(&ob.text, image_base, is_latex),
                     });
                     next_id += 1;
                 }
@@ -427,7 +641,8 @@ fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Ve
                         old_line_end: None,
                         new_line_start: Some(nb.line_start),
                         new_line_end: Some(nb.line_end),
-                        html: render_markdown_with_base(&nb.text, image_base).html,
+                        section: nb.section.clone(),
+                        html: render_single_block_html(&nb.text, image_base, is_latex),
                     });
                     next_id += 1;
                 }
@@ -438,10 +653,83 @@ fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Ve
     out
 }
 
-/// Produce a clean word-level rich HTML diff for modified prose, headings, or list items.
-/// Uses unicode word segmentation so both English and CJK characters diff cleanly!
-fn render_word_diff_block(old: &str, new: &str) -> String {
-    let (prefix_tag, close_tag, old_body, new_body) = detect_block_wrapper(old, new);
+fn clean_latex_inline_text(s: &str) -> String {
+    s.replace("\\%", "%")
+        .replace("\\&", "&")
+        .replace("\\_", "_")
+        .replace("---", "—")
+        .replace("--", "–")
+        .replace('~', " ")
+}
+
+/// Convert simple balanced LaTeX inline markup & `$...$` math into clean HTML after escaping.
+fn format_latex_inline_html(escaped_html: &str) -> String {
+    let mut s = escaped_html.to_string();
+    for (cmd, open, close) in [
+        ("\\textbf{", "<strong>", "</strong>"),
+        ("\\emph{", "<em>", "</em>"),
+        ("\\textit{", "<em>", "</em>"),
+        ("\\texttt{", "<code>", "</code>"),
+    ] {
+        loop {
+            let Some(pos) = s.find(cmd) else { break };
+            let after = &s[pos + cmd.len()..];
+            let Some(end_rel) = after.find('}') else {
+                break;
+            };
+            let inner = &after[..end_rel];
+            if inner.contains('{') {
+                break;
+            }
+            let replaced = format!("{open}{inner}{close}");
+            s.replace_range(pos..pos + cmd.len() + end_rel + 1, &replaced);
+        }
+    }
+
+    // Convert simple inline `$...$` math (not containing HTML tags) into KaTeX spans
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && (i == 0 || bytes[i - 1] != b'\\') && i + 1 < bytes.len() && bytes[i + 1] != b'$' {
+            if let Some(rel_end) = s[i + 1..].find('$') {
+                let expr = &s[i + 1..i + 1 + rel_end];
+                if !expr.is_empty() && !expr.contains('<') && !expr.contains('\n') {
+                    out.push_str(&format!(
+                        "<span class=\"math-inline\" data-math=\"{}\"></span>",
+                        expr.replace('"', "&quot;")
+                    ));
+                    i += rel_end + 2;
+                    continue;
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Produce a clean inline Track-Changes HTML diff (`old → new` right inside each sentence)
+/// for modified prose, headings, or list items.
+fn render_word_diff_block(old: &str, new: &str, is_latex: bool) -> String {
+    let (prefix_tag, close_tag, old_raw, new_raw) = if is_latex {
+        detect_latex_block_wrapper(old, new)
+    } else {
+        detect_block_wrapper(old, new)
+    };
+
+    let old_owned;
+    let new_owned;
+    let (old_body, new_body) = if is_latex {
+        old_owned = clean_latex_inline_text(old_raw);
+        new_owned = clean_latex_inline_text(new_raw);
+        (old_owned.as_str(), new_owned.as_str())
+    } else {
+        (old_raw, new_raw)
+    };
+
     let old_tokens = tokenize_for_diff(old_body);
     let new_tokens = tokenize_for_diff(new_body);
     let diff = TextDiff::from_slices(&old_tokens, &new_tokens);
@@ -451,21 +739,60 @@ fn render_word_diff_block(old: &str, new: &str) -> String {
     let mut ins_buf = String::new();
 
     let flush = |out: &mut String, del: &mut String, ins: &mut String| {
-        if !del.is_empty() {
-            out.push_str(&format!("<del class=\"md-del\">{}</del>", escape_html(del)));
+        if del.is_empty() && ins.is_empty() {
+            return;
+        }
+        let del_has_lead = del.starts_with(char::is_whitespace);
+        let ins_has_lead = ins.starts_with(char::is_whitespace);
+        let del_has_trail = del.ends_with(char::is_whitespace);
+        let ins_has_trail = ins.ends_with(char::is_whitespace);
+        let del_trim = del.trim();
+        let ins_trim = ins.trim();
+
+        if del_trim.is_empty() && ins_trim.is_empty() {
+            if !out.ends_with(' ') && (ins_has_lead || ins_has_trail) {
+                out.push(' ');
+            }
             del.clear();
-        }
-        if !ins.is_empty() {
-            out.push_str(&format!("<ins class=\"md-ins\">{}</ins>", escape_html(ins)));
             ins.clear();
+            return;
         }
+
+        if (del_has_lead || ins_has_lead) && !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        if !del_trim.is_empty() {
+            out.push_str(&format!(
+                "<del class=\"md-del\">{}</del>",
+                escape_html(del_trim)
+            ));
+        }
+        if !del_trim.is_empty() && !ins_trim.is_empty() {
+            out.push_str("<span class=\"diff-arrow\">→</span>");
+        }
+        if !ins_trim.is_empty() {
+            out.push_str(&format!(
+                "<ins class=\"md-ins\">{}</ins>",
+                escape_html(ins_trim)
+            ));
+        }
+        if del_has_trail || ins_has_trail {
+            out.push(' ');
+        }
+        del.clear();
+        ins.clear();
     };
 
     for change in diff.iter_all_changes() {
         match change.tag() {
             ChangeTag::Equal => {
                 flush(&mut inner, &mut del_buf, &mut ins_buf);
-                inner.push_str(&escape_html(change.value()));
+                let val = change.value();
+                // Avoid double space right after flushed trailing space
+                if val == " " && inner.ends_with(' ') {
+                    continue;
+                }
+                inner.push_str(&escape_html(val));
             }
             ChangeTag::Delete => del_buf.push_str(change.value()),
             ChangeTag::Insert => ins_buf.push_str(change.value()),
@@ -473,7 +800,132 @@ fn render_word_diff_block(old: &str, new: &str) -> String {
     }
     flush(&mut inner, &mut del_buf, &mut ins_buf);
 
-    sanitize_html(&format!("{prefix_tag}{inner}{close_tag}"))
+    let formatted = if is_latex {
+        format_latex_inline_html(&inner)
+    } else {
+        inner
+    };
+    let with_sentences = wrap_sentences_in_diff_html(&formatted);
+
+    sanitize_html(&format!("{prefix_tag}{with_sentences}{close_tag}"))
+}
+
+/// Wrap each sentence inside a modified block in `<span class="diff-sent is-changed|is-unchanged">`
+/// so users can visually focus on modified sentences or toggle "changed sentences only".
+fn wrap_sentences_in_diff_html(html: &str) -> String {
+    let mut sentences: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_tag = false;
+    let mut tag_depth_del_ins = 0usize;
+    let bytes = html.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let ch = html[i..].chars().next().unwrap();
+        let next_i = i + ch.len_utf8();
+
+        if ch == '<' {
+            in_tag = true;
+            if html[i..].starts_with("<del") || html[i..].starts_with("<ins") {
+                tag_depth_del_ins += 1;
+            } else if html[i..].starts_with("</del") || html[i..].starts_with("</ins") {
+                tag_depth_del_ins = tag_depth_del_ins.saturating_sub(1);
+            }
+            cur.push(ch);
+            i = next_i;
+            continue;
+        }
+        if ch == '>' {
+            in_tag = false;
+            cur.push(ch);
+            i = next_i;
+            continue;
+        }
+
+        cur.push(ch);
+
+        if !in_tag && tag_depth_del_ins == 0 {
+            let is_cjk_end = matches!(ch, '。' | '？' | '！');
+            let is_latin_end = matches!(ch, '.' | '?' | '!')
+                && next_i < bytes.len()
+                && bytes[next_i].is_ascii_whitespace()
+                && !is_non_sentence_period(&cur);
+
+            if is_cjk_end || is_latin_end {
+                // Consume trailing space(s) cleanly into this sentence chunk
+                let mut j = next_i;
+                while j < bytes.len() && bytes[j] == b' ' {
+                    cur.push(' ');
+                    j += 1;
+                }
+                sentences.push(std::mem::take(&mut cur));
+                i = j;
+                continue;
+            }
+        }
+        i = next_i;
+    }
+
+    if !cur.trim().is_empty() {
+        sentences.push(cur);
+    }
+
+    // Only apply sentence wrappers when there are at least 2 sentences in the block
+    if sentences.len() <= 1 {
+        return html.to_string();
+    }
+
+    let mut out = String::with_capacity(html.len() + sentences.len() * 44);
+    for sent in sentences {
+        let changed = sent.contains("<del ") || sent.contains("<ins ");
+        let cls = if changed {
+            "diff-sent is-changed"
+        } else {
+            "diff-sent is-unchanged"
+        };
+        out.push_str(&format!("<span class=\"{cls}\">{sent}</span>"));
+    }
+    out
+}
+
+fn is_non_sentence_period(prefix: &str) -> bool {
+    let trimmed = prefix.trim_end();
+    for abbr in [
+        "e.g.", "i.e.", "et al.", "vs.", "Fig.", "Figs.", "Sec.", "Eq.", "Tab.", "No.", "Dr.",
+        "Prof.", "etc.",
+    ] {
+        if trimmed.ends_with(abbr) {
+            return true;
+        }
+    }
+    // Single uppercase initial or number like `1.` / `2.1.`
+    let without_dot = trimmed.strip_suffix('.').unwrap_or(trimmed);
+    if let Some(last_word) = without_dot.split_whitespace().last() {
+        if last_word.len() == 1 && last_word.chars().all(|c| c.is_ascii_alphabetic()) {
+            return true;
+        }
+        if last_word.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            return true;
+        }
+    }
+    false
+}
+
+fn detect_latex_block_wrapper<'a>(
+    old: &'a str,
+    new: &'a str,
+) -> (&'static str, &'static str, &'a str, &'a str) {
+    let nt = new.trim_start();
+    let ot = old.trim_start();
+    if nt.starts_with("\\item") {
+        return (
+            "<ul class=\"diff-list\"><li>",
+            "</li></ul>",
+            ot.strip_prefix("\\item").unwrap_or(ot).trim_start(),
+            nt.strip_prefix("\\item").unwrap_or(nt).trim_start(),
+        );
+    }
+    ("<p>", "</p>", old, new)
 }
 
 fn detect_block_wrapper<'a>(
@@ -551,7 +1003,7 @@ fn tokenize_for_diff(s: &str) -> Vec<&str> {
         let is_cjk = ('\u{4e00}'..='\u{9fff}').contains(&ch)
             || ('\u{3000}'..='\u{303f}').contains(&ch)
             || ('\u{ff00}'..='\u{ffef}').contains(&ch);
-        let is_ascii_word = ch.is_ascii_alphanumeric() || ch == '_' || ch == '-';
+        let is_ascii_word = ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '\'';
 
         if is_cjk {
             if let Some(st) = start.take() {
@@ -595,7 +1047,28 @@ mod tests {
         assert_eq!(res.rich_blocks.len(), 2);
         assert_eq!(res.rich_blocks[0].status, "unchanged");
         assert_eq!(res.rich_blocks[1].status, "modified");
+        assert_eq!(res.rich_blocks[1].section.as_deref(), Some("计划"));
         assert!(res.rich_blocks[1].html.contains("<del class=\"md-del\">"));
         assert!(res.rich_blocks[1].html.contains("<ins class=\"md-ins\">"));
+    }
+
+    #[test]
+    fn isolates_latex_abstract_prose_and_marks_changed_sentences() {
+        let old = "\\begin{abstract}\nVLA models have emerged as foundational models for robotics. Second sentence stays unchanged. We present \\textbf{TwinVLA} at 21.6\\%--50.7\\%.\n\\end{abstract}\n";
+        let new = "\\begin{abstract}\nVLA models require high throughput for robotics. Second sentence stays unchanged. We present \\textbf{TwinVLA} at 21.6\\%--50.7\\%.\n\\end{abstract}\n";
+        let res = compute_diff_with_options(old, new, None, true);
+        let mods: Vec<_> = res
+            .rich_blocks
+            .iter()
+            .filter(|b| b.status == "modified")
+            .collect();
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].section.as_deref(), Some("Abstract"));
+        assert_eq!(mods[0].new_line_start, Some(2));
+        assert!(mods[0].html.contains("diff-arrow"));
+        assert!(mods[0].html.contains("diff-sent is-changed"));
+        assert!(mods[0].html.contains("diff-sent is-unchanged"));
+        assert!(mods[0].html.contains("<strong>TwinVLA</strong>"));
+        assert!(mods[0].html.contains("21.6%–50.7%"));
     }
 }

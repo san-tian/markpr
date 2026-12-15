@@ -30,7 +30,8 @@ export const DiffViewer: React.FC<Props> = ({
   onStageAnnotation,
 }) => {
   const [viewMode, setViewMode] = useState<'rendered' | 'source'>('rendered');
-  const [showUnchanged, setShowUnchanged] = useState(true);
+  const [showUnchanged, setShowUnchanged] = useState(false);
+  const [onlyChangedSentences, setOnlyChangedSentences] = useState(false);
   const richContainerRef = useRef<HTMLDivElement>(null);
 
   // Active inline comment composer for source diff or rich block
@@ -118,6 +119,7 @@ export const DiffViewer: React.FC<Props> = ({
     );
   }
 
+  const changedBlockCount = diff.rich_blocks.filter((b) => b.status !== 'unchanged').length;
   const visibleRichBlocks = showUnchanged
     ? diff.rich_blocks
     : diff.rich_blocks.filter((b) => b.status !== 'unchanged');
@@ -127,6 +129,7 @@ export const DiffViewer: React.FC<Props> = ({
       <div className="diff-toolbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <strong style={{ fontSize: 13 }}>{titleLabel}</strong>
+          <span className="pill pill-accent">{changedBlockCount} 处改动</span>
           <span className="pill pill-add">+{diff.stats.additions}</span>
           <span className="pill pill-del">-{diff.stats.deletions}</span>
 
@@ -155,29 +158,39 @@ export const DiffViewer: React.FC<Props> = ({
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           {viewMode === 'rendered' && (
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={showUnchanged}
-                onChange={(e) => setShowUnchanged(e.target.checked)}
-              />
-              显示未改段落
-            </label>
+            <>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={onlyChangedSentences}
+                  onChange={(e) => setOnlyChangedSentences(e.target.checked)}
+                />
+                仅看改动句
+              </label>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={showUnchanged}
+                  onChange={(e) => setShowUnchanged(e.target.checked)}
+                />
+                显示未改段落
+              </label>
+            </>
           )}
           <div className="segmented">
             <button
               className={viewMode === 'rendered' ? 'active' : ''}
               onClick={() => setViewMode('rendered')}
             >
-              <Sparkles size={13} /> 渲染态 Diff
+              <Sparkles size={13} /> 句内修订 Diff
             </button>
             <button
               className={viewMode === 'source' ? 'active' : ''}
               onClick={() => setViewMode('source')}
             >
-              <Code2 size={13} /> 源码词级 Diff
+              <Code2 size={13} /> 经典 Git Diff
             </button>
           </div>
         </div>
@@ -191,10 +204,61 @@ export const DiffViewer: React.FC<Props> = ({
           </div>
         ) : viewMode === 'rendered' ? (
           <article className="doc-paper">
-            <div ref={richContainerRef} className="prose">
-              {visibleRichBlocks.map((block) => (
+            <div
+              ref={richContainerRef}
+              className={`prose ${onlyChangedSentences ? 'only-changed-sentences' : ''}`}
+            >
+              {visibleRichBlocks.map((block) => {
+                const ls = block.new_line_start ?? block.old_line_start;
+                const le = block.new_line_end ?? block.old_line_end ?? ls;
+                const statusLabel =
+                  block.status === 'modified'
+                    ? '修改'
+                    : block.status === 'added'
+                      ? '新增'
+                      : block.status === 'removed'
+                        ? '删除'
+                        : null;
+                return (
                 <div key={block.id} className={`rich-diff-block status-${block.status}`}>
-                  {canAnnotatePr && (
+                  {block.status !== 'unchanged' && (
+                    <div className="rich-diff-meta">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {statusLabel && (
+                          <span
+                            className={`pill ${
+                              block.status === 'added'
+                                ? 'pill-add'
+                                : block.status === 'removed'
+                                  ? 'pill-del'
+                                  : 'pill-accent'
+                            }`}
+                          >
+                            {statusLabel}
+                          </span>
+                        )}
+                        {block.section && (
+                          <span className="rich-diff-section">{block.section}</span>
+                        )}
+                        {ls != null && (
+                          <span className="pill" style={{ fontFamily: 'var(--font-mono)' }}>
+                            L{ls}
+                            {le && le > ls ? `–L${le}` : ''}
+                          </span>
+                        )}
+                      </div>
+                      {canAnnotatePr && (
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => openBlockComment(block)}
+                          title="在此段落落一条 Gitea PR Review 批注"
+                        >
+                          <MessageSquarePlus size={12} /> 批注
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {block.status === 'unchanged' && canAnnotatePr && (
                     <button
                       className="btn btn-sm block-annotate-btn"
                       onClick={() => openBlockComment(block)}
@@ -257,7 +321,8 @@ export const DiffViewer: React.FC<Props> = ({
                     </div>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </article>
         ) : (
