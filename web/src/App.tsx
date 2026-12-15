@@ -1,0 +1,908 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  BookOpen,
+  Check,
+  ExternalLink,
+  FileDiff,
+  GitMerge,
+  GitPullRequest,
+  Link2,
+  MessageSquareWarning,
+  Moon,
+  PanelLeft,
+  PanelRight,
+  Pencil,
+  Save,
+  Sun,
+} from 'lucide-react';
+import { api } from './api';
+import { AnnotationRail } from './components/AnnotationRail';
+import { CommitPrModal } from './components/CommitPrModal';
+import { ConnectModal } from './components/ConnectModal';
+import { DiffViewer } from './components/DiffViewer';
+import { MarkdownEditor } from './components/MarkdownEditor';
+import { MarkdownReader } from './components/MarkdownReader';
+import { NewFileModal } from './components/NewFileModal';
+import { Sidebar, type SidebarTab } from './components/Sidebar';
+import type {
+  DiffResult,
+  FileResponse,
+  GiteaBranch,
+  GiteaConnection,
+  GiteaIssue,
+  GiteaPullRequest,
+  GiteaRepo,
+  GiteaUser,
+  PullDetailResponse,
+  PullDiffResponse,
+  SelectionDraft,
+  ServerConfig,
+  TreeEntry,
+  UnifiedAnnotation,
+} from './types';
+
+type CenterMode = 'read' | 'edit' | 'diff';
+
+const STORAGE_CONN_KEY = 'markpr:connection:v1';
+const STORAGE_THEME_KEY = 'markpr:theme:v1';
+const STORAGE_REPO_KEY = 'markpr:lastRepo:v1';
+
+function draftStorageKey(repoFull: string, ref: string, path: string): string {
+  return `markpr:draft:${repoFull}:${ref}:${path}`;
+}
+
+export default function App() {
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    const saved = localStorage.getItem(STORAGE_THEME_KEY);
+    return saved === 'dark' ? 'dark' : 'light';
+  });
+
+  const [serverConfig, setServerConfig] = useState<ServerConfig | null>(null);
+  const [conn, setConn] = useState<GiteaConnection>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_CONN_KEY);
+      if (raw) return JSON.parse(raw) as GiteaConnection;
+    } catch {
+      // ignore
+    }
+    return { url: '', token: '' };
+  });
+  const [user, setUser] = useState<GiteaUser | null>(null);
+  const [giteaVersion, setGiteaVersion] = useState<string>('');
+  const [showConnectModal, setShowConnectModal] = useState(false);
+
+  // Navigation state
+  const [showLeft, setShowLeft] = useState(true);
+  const [showRight, setShowRight] = useState(true);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files');
+  const [mode, setMode] = useState<CenterMode>('read');
+
+  // Repo state
+  const [repos, setRepos] = useState<GiteaRepo[]>([]);
+  const [selectedRepo, setSelectedRepo] = useState<GiteaRepo | null>(null);
+  const [branches, setBranches] = useState<GiteaBranch[]>([]);
+  const [currentBranch, setCurrentBranch] = useState<string>('main');
+  const [tree, setTree] = useState<TreeEntry[]>([]);
+  const [pulls, setPulls] = useState<GiteaPullRequest[]>([]);
+  const [issues, setIssues] = useState<GiteaIssue[]>([]);
+  const [loadingRepo, setLoadingRepo] = useState(false);
+
+  // Active PR state
+  const [activePrDetail, setActivePrDetail] = useState<PullDetailResponse | null>(null);
+  const [pullDiff, setPullDiff] = useState<PullDiffResponse | null>(null);
+  const [roundBaseSha, setRoundBaseSha] = useState<string>('');
+
+  // Active document state
+  const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
+  const [fileData, setFileData] = useState<FileResponse | null>(null);
+  const [editorText, setEditorText] = useState<string>('');
+  const [draftDiff, setDraftDiff] = useState<DiffResult | null>(null);
+  const [jumpToLine, setJumpToLine] = useState<number | null>(null);
+  const [focusedLine, setFocusedLine] = useState<number | null>(null);
+
+  // Annotations
+  const [annotations, setAnnotations] = useState<UnifiedAnnotation[]>([]);
+  const [agentPrompt, setAgentPrompt] = useState<string>('');
+
+  // Modals & toast
+  const [showCommitModal, setShowCommitModal] = useState(false);
+  const [showNewFileModal, setShowNewFileModal] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem(STORAGE_THEME_KEY, theme);
+  }, [theme]);
+
+  // Bootstrap server config & auto-connect if saved credentials or server default token exist
+  useEffect(() => {
+    (async () => {
+      try {
+        const cfg = await api.getConfig();
+        setServerConfig(cfg);
+        const effectiveConn: GiteaConnection = {
+          url: conn.url || cfg.default_gitea_url,
+          token: conn.token,
+        };
+        if (effectiveConn.url && (effectiveConn.token || cfg.has_default_token)) {
+          try {
+            const res = await api.getMe(effectiveConn);
+            setConn(effectiveConn);
+            setUser(res.user);
+            setGiteaVersion(res.gitea_version);
+            return;
+          } catch {
+            // Fall through to connect modal
+          }
+        }
+        setShowConnectModal(true);
+      } catch {
+        setShowConnectModal(true);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const loadRepoData = useCallback(
+    async (c: GiteaConnection, repo: GiteaRepo, preferredBranch?: string) => {
+      setLoadingRepo(true);
+      try {
+        const owner = repo.owner.login;
+        const name = repo.name;
+        const targetBranch = preferredBranch || repo.default_branch || 'main';
+        const [brRes, treeRes, prRes, issRes] = await Promise.all([
+          api.listBranches(c, owner, name),
+          api.getTree(c, owner, name, targetBranch).catch(() => ({ ref: targetBranch, entries: [] })),
+          api.listPulls(c, owner, name, 'open'),
+          api.listIssues(c, owner, name, 'open'),
+        ]);
+        setBranches(brRes.branches);
+        setCurrentBranch(treeRes.ref || targetBranch);
+        setTree(treeRes.entries);
+        setPulls(prRes.pulls);
+        setIssues(issRes.issues);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : '加载仓库失败');
+      } finally {
+        setLoadingRepo(false);
+      }
+    },
+    [notify],
+  );
+
+  // Load repositories once authenticated
+  useEffect(() => {
+    if (!user) return;
+    (async () => {
+      try {
+        const { repos: list } = await api.listRepos(conn);
+        setRepos(list);
+        if (list.length > 0) {
+          const savedFull = localStorage.getItem(STORAGE_REPO_KEY);
+          const pick = list.find((r) => r.full_name === savedFull) || list[0];
+          setSelectedRepo(pick);
+          await loadRepoData(conn, pick);
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : '获取仓库列表失败');
+      }
+    })();
+  }, [user, conn, loadRepoData, notify]);
+
+  const loadAnnotations = useCallback(
+    async (repo: GiteaRepo, path: string | null, prNum?: number, ref?: string) => {
+      try {
+        const res = await api.getAnnotations(conn, repo.owner.login, repo.name, {
+          path: path ?? undefined,
+          pr: prNum,
+          ref,
+        });
+        setAnnotations(res.annotations);
+        setAgentPrompt(res.agent_prompt);
+      } catch {
+        setAnnotations([]);
+        setAgentPrompt('');
+      }
+    },
+    [conn],
+  );
+
+  const openFile = useCallback(
+    async (repo: GiteaRepo, path: string, ref: string, prNumber?: number) => {
+      try {
+        const res = await api.getFile(conn, repo.owner.login, repo.name, path, ref);
+        setActiveFilePath(path);
+        setFileData(res);
+        const savedDraft = localStorage.getItem(draftStorageKey(repo.full_name, ref, path));
+        setEditorText(savedDraft ?? res.file.content);
+        setDraftDiff(null);
+        await loadAnnotations(repo, path, prNumber, ref);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : '读取文件失败');
+      }
+    },
+    [conn, loadAnnotations, notify],
+  );
+
+  const openPrFile = useCallback(
+    async (repo: GiteaRepo, prDetail: PullDetailResponse, path: string, customBaseSha?: string) => {
+      try {
+        const diffRes = await api.getPullFileDiff(
+          conn,
+          repo.owner.login,
+          repo.name,
+          prDetail.pr.number,
+          path,
+          customBaseSha || undefined,
+        );
+        setActiveFilePath(path);
+        setPullDiff(diffRes);
+        setFileData({
+          file: {
+            name: path.split('/').pop() || path,
+            path,
+            sha: diffRes.new_sha,
+            size: diffRes.new_content.length,
+            html_url: `${repo.html_url}/src/branch/${encodeURIComponent(diffRes.head_branch)}/${path}`,
+            content: diffRes.new_content,
+          },
+          is_markdown: /\.(md|markdown|mdx|mkd)$/i.test(path),
+          rendered: diffRes.rendered_new,
+        });
+        const savedDraft = localStorage.getItem(
+          draftStorageKey(repo.full_name, diffRes.head_branch, path),
+        );
+        setEditorText(savedDraft ?? diffRes.new_content);
+        setMode('diff');
+        await loadAnnotations(repo, path, prDetail.pr.number, diffRes.head_ref);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : '加载 PR 文件 Diff 失败');
+      }
+    },
+    [conn, loadAnnotations, notify],
+  );
+
+  const handleSelectRepo = async (repo: GiteaRepo) => {
+    setSelectedRepo(repo);
+    localStorage.setItem(STORAGE_REPO_KEY, repo.full_name);
+    setActivePrDetail(null);
+    setPullDiff(null);
+    setActiveFilePath(null);
+    setFileData(null);
+    setAnnotations([]);
+    await loadRepoData(conn, repo);
+  };
+
+  const handleSelectBranch = async (branch: string) => {
+    if (!selectedRepo) return;
+    setActivePrDetail(null);
+    setPullDiff(null);
+    setCurrentBranch(branch);
+    try {
+      const treeRes = await api.getTree(conn, selectedRepo.owner.login, selectedRepo.name, branch);
+      setTree(treeRes.entries);
+      if (activeFilePath) {
+        await openFile(selectedRepo, activeFilePath, branch);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '切换分支失败');
+    }
+  };
+
+  const handleSelectPr = async (pr: GiteaPullRequest) => {
+    if (!selectedRepo) return;
+    try {
+      const detail = await api.getPullDetail(
+        conn,
+        selectedRepo.owner.login,
+        selectedRepo.name,
+        pr.number,
+      );
+      setActivePrDetail(detail);
+      setRoundBaseSha('');
+      setSidebarTab('pulls');
+      const preferred =
+        detail.files.find((f) => /\.(md|markdown)$/i.test(f.filename)) || detail.files[0];
+      if (preferred) {
+        await openPrFile(selectedRepo, detail, preferred.filename);
+      } else {
+        await loadAnnotations(selectedRepo, null, pr.number);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '加载 PR 详情失败');
+    }
+  };
+
+  const handleSelectIssue = async (issue: GiteaIssue) => {
+    if (!selectedRepo) return;
+    // Check if this issue is `[Doc Review] path/to/doc.md`
+    const match = issue.title.match(/^\[Doc Review\]\s+(.+)$/);
+    if (match) {
+      const docPath = match[1].trim();
+      setActivePrDetail(null);
+      setPullDiff(null);
+      setMode('read');
+      await openFile(selectedRepo, docPath, currentBranch);
+      notify(`已定位到文档审阅 Issue #${issue.number}`);
+    } else {
+      window.open(issue.html_url, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const activeRef = activePrDetail ? activePrDetail.pr.head.ref : currentBranch;
+  const originalContent = fileData?.file.content ?? '';
+  const isDirty = !!fileData && editorText !== originalContent;
+
+  const handleEditorChange = (next: string) => {
+    setEditorText(next);
+    if (selectedRepo && activeFilePath) {
+      const key = draftStorageKey(selectedRepo.full_name, activeRef, activeFilePath);
+      if (next === originalContent) {
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(key, next);
+      }
+    }
+  };
+
+  const handleOpenDraftDiff = async () => {
+    if (!fileData) return;
+    try {
+      const res = await api.diffRaw(fileData.file.content, editorText);
+      setDraftDiff(res);
+      setMode('diff');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '计算本地草稿 Diff 失败');
+    }
+  };
+
+  const handleSaveCommit = async (opts: {
+    mode: 'pr' | 'direct';
+    message: string;
+    prTitle: string;
+    prBody: string;
+    prDraft: boolean;
+  }) => {
+    if (!selectedRepo || !activeFilePath || !fileData) return;
+    const res = await api.saveFile(conn, selectedRepo.owner.login, selectedRepo.name, {
+      path: activeFilePath,
+      content: editorText,
+      sha: fileData.file.sha || undefined,
+      base_branch: activePrDetail ? activePrDetail.pr.base.ref : currentBranch,
+      target_branch: activePrDetail ? activePrDetail.pr.head.ref : currentBranch,
+      mode: opts.mode,
+      message: opts.message,
+      pr_title: opts.prTitle,
+      pr_body: opts.prBody,
+      pr_draft: opts.prDraft,
+    });
+
+    localStorage.removeItem(draftStorageKey(selectedRepo.full_name, activeRef, activeFilePath));
+    setShowCommitModal(false);
+    setDraftDiff(null);
+
+    await loadRepoData(conn, selectedRepo, currentBranch);
+
+    if (res.pr) {
+      notify(`已提交并落到 Gitea PR #${res.pr.number}`);
+      await handleSelectPr(res.pr);
+    } else {
+      notify(`已直接提交到分支 ${res.branch}`);
+      await openFile(selectedRepo, activeFilePath, res.branch);
+      setMode('read');
+    }
+  };
+
+  const handleCreateNewFile = async (opts: {
+    path: string;
+    content: string;
+    mode: 'pr' | 'direct';
+  }) => {
+    if (!selectedRepo) return;
+    const res = await api.saveFile(conn, selectedRepo.owner.login, selectedRepo.name, {
+      path: opts.path,
+      content: opts.content,
+      base_branch: currentBranch,
+      target_branch: currentBranch,
+      mode: opts.mode,
+      message: `docs: add ${opts.path}`,
+      pr_title: `docs: add ${opts.path}`,
+    });
+    setShowNewFileModal(false);
+    await loadRepoData(conn, selectedRepo, currentBranch);
+    if (res.pr) {
+      notify(`已创建文档并打开 PR #${res.pr.number}`);
+      await handleSelectPr(res.pr);
+      setMode('edit');
+    } else {
+      notify(`已创建文档 ${opts.path}`);
+      await openFile(selectedRepo, opts.path, currentBranch);
+      setMode('edit');
+    }
+  };
+
+  const handleSubmitPrAnnotation = async (
+    draft: SelectionDraft,
+    body: string,
+    kind: string,
+  ) => {
+    if (!selectedRepo || !activePrDetail || !activeFilePath) return;
+    const res = await api.annotatePull(
+      conn,
+      selectedRepo.owner.login,
+      selectedRepo.name,
+      activePrDetail.pr.number,
+      {
+        path: activeFilePath,
+        line_start: draft.lineStart,
+        line_end: draft.lineEnd,
+        quote: draft.quote,
+        prefix: draft.prefix,
+        suffix: draft.suffix,
+        kind,
+        body,
+        commit_id: activePrDetail.pr.head.sha,
+        on_old_line: draft.onOldLine,
+      },
+    );
+    notify(
+      res.delivery === 'pr_review_comment'
+        ? `已落盘到 Gitea PR #${activePrDetail.pr.number} 行级 Review`
+        : `该行不在 Diff 变更块内，已自动落盘为 PR #${activePrDetail.pr.number} 锚点评论`,
+    );
+    await loadAnnotations(
+      selectedRepo,
+      activeFilePath,
+      activePrDetail.pr.number,
+      activePrDetail.pr.head.sha,
+    );
+  };
+
+  const handleSubmitIssueAnnotation = async (
+    draft: SelectionDraft,
+    body: string,
+    kind: string,
+    standalone: boolean,
+  ) => {
+    if (!selectedRepo || !activeFilePath) return;
+    const res = await api.annotateIssue(conn, selectedRepo.owner.login, selectedRepo.name, {
+      path: activeFilePath,
+      line_start: draft.lineStart,
+      line_end: draft.lineEnd,
+      quote: draft.quote,
+      prefix: draft.prefix,
+      suffix: draft.suffix,
+      kind,
+      body,
+      standalone_issue: standalone,
+    });
+    notify(`批注已写入 Gitea Issue #${res.issue.number}`);
+    const issRes = await api.listIssues(conn, selectedRepo.owner.login, selectedRepo.name, 'open');
+    setIssues(issRes.issues);
+    await loadAnnotations(selectedRepo, activeFilePath, activePrDetail?.pr.number, activeRef);
+  };
+
+  const handlePrVerdict = async (event: 'APPROVED' | 'REQUEST_CHANGES') => {
+    if (!selectedRepo || !activePrDetail) return;
+    const promptMsg =
+      event === 'APPROVED'
+        ? '可选：输入 Approve 评审总结'
+        : '请输入 Request Changes 评审意见（说明需要修改的要点）';
+    const body = window.prompt(promptMsg, event === 'APPROVED' ? 'LGTM' : '');
+    if (body === null) return;
+    try {
+      await api.submitReview(
+        conn,
+        selectedRepo.owner.login,
+        selectedRepo.name,
+        activePrDetail.pr.number,
+        { event, body, commit_id: activePrDetail.pr.head.sha },
+      );
+      notify(event === 'APPROVED' ? '已提交 Approved' : '已提交 Request Changes');
+      await handleSelectPr(activePrDetail.pr);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '提交评审失败');
+    }
+  };
+
+  const handleMergePr = async () => {
+    if (!selectedRepo || !activePrDetail) return;
+    if (!window.confirm(`确认将 PR #${activePrDetail.pr.number} 合并到 ${activePrDetail.pr.base.ref}？`)) {
+      return;
+    }
+    try {
+      await api.mergePull(
+        conn,
+        selectedRepo.owner.login,
+        selectedRepo.name,
+        activePrDetail.pr.number,
+        { method: 'squash', delete_branch: false },
+      );
+      notify(`PR #${activePrDetail.pr.number} 已合并`);
+      setActivePrDetail(null);
+      setPullDiff(null);
+      setMode('read');
+      await loadRepoData(conn, selectedRepo, currentBranch);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '合并 PR 失败');
+    }
+  };
+
+  const activeDiffResult: DiffResult | null =
+    draftDiff ?? pullDiff?.diff ?? null;
+  const activeDiffTitle = draftDiff
+    ? `本地未提交草稿对比 · ${activeFilePath}`
+    : activePrDetail && activeFilePath
+      ? `PR #${activePrDetail.pr.number} · ${activeFilePath}`
+      : 'Diff';
+
+  return (
+    <div className="app-shell">
+      {/* Top Bar */}
+      <header className="topbar">
+        <div className="topbar-left">
+          <button
+            className="btn btn-ghost btn-icon"
+            onClick={() => setShowLeft((s) => !s)}
+            title="切换左侧导航"
+          >
+            <PanelLeft size={16} />
+          </button>
+          <span className="brand">
+            <span className="brand-dot" /> MarkPR
+          </span>
+
+          <div className="breadcrumb">
+            {selectedRepo ? (
+              <>
+                <span>{selectedRepo.full_name}</span>
+                {activeFilePath && (
+                  <>
+                    <span>/</span>
+                    <strong>{activeFilePath}</strong>
+                  </>
+                )}
+              </>
+            ) : (
+              <span>未选择仓库</span>
+            )}
+          </div>
+
+          {activePrDetail ? (
+            <span className="pill pill-accent">
+              <GitPullRequest size={11} /> PR #{activePrDetail.pr.number}
+            </span>
+          ) : selectedRepo ? (
+            <span className="pill">{currentBranch}</span>
+          ) : null}
+
+          {isDirty && <span className="pill pill-warn">未提交草稿</span>}
+        </div>
+
+        <div className="topbar-center">
+          <div className="segmented">
+            <button className={mode === 'read' ? 'active' : ''} onClick={() => setMode('read')}>
+              <BookOpen size={13} /> 阅读批注
+            </button>
+            <button className={mode === 'edit' ? 'active' : ''} onClick={() => setMode('edit')}>
+              <Pencil size={13} /> 编辑
+            </button>
+            <button
+              className={mode === 'diff' ? 'active' : ''}
+              onClick={() => {
+                if (isDirty && !pullDiff) {
+                  void handleOpenDraftDiff();
+                } else {
+                  setMode('diff');
+                }
+              }}
+            >
+              <FileDiff size={13} /> 审阅 Diff
+            </button>
+          </div>
+        </div>
+
+        <div className="topbar-right">
+          {isDirty && (
+            <button className="btn btn-primary btn-sm" onClick={() => setShowCommitModal(true)}>
+              <Save size={13} /> 提交到 PR
+            </button>
+          )}
+          {fileData?.file.html_url && (
+            <a
+              className="btn btn-sm btn-ghost"
+              href={activePrDetail ? activePrDetail.pr.html_url : fileData.file.html_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="在 Gitea 中打开"
+            >
+              Gitea <ExternalLink size={12} />
+            </a>
+          )}
+          <button
+            className="btn btn-sm"
+            onClick={() => setShowConnectModal(true)}
+            title={user ? `已连接 ${conn.url} (Gitea ${giteaVersion})` : '连接 Gitea'}
+          >
+            <Link2 size={13} /> {user ? `@${user.login}` : '连接 Gitea'}
+          </button>
+          <button
+            className="btn btn-ghost btn-icon"
+            onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+            title="切换深色/浅色主题"
+          >
+            {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
+          </button>
+          <button
+            className="btn btn-ghost btn-icon"
+            onClick={() => setShowRight((s) => !s)}
+            title="切换右侧批注与大纲"
+          >
+            <PanelRight size={16} />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Workspace */}
+      <div className="workspace-body">
+        {showLeft && (
+          <Sidebar
+            repos={repos}
+            selectedRepo={selectedRepo}
+            onSelectRepo={(r) => void handleSelectRepo(r)}
+            branches={branches}
+            currentBranch={currentBranch}
+            onSelectBranch={(b) => void handleSelectBranch(b)}
+            tree={tree}
+            activeFilePath={activeFilePath}
+            onSelectFile={(p) => {
+              if (!selectedRepo) return;
+              setActivePrDetail(null);
+              setPullDiff(null);
+              setMode('read');
+              void openFile(selectedRepo, p, currentBranch);
+            }}
+            onNewFile={() => setShowNewFileModal(true)}
+            pulls={pulls}
+            activePr={activePrDetail?.pr ?? null}
+            activePrFiles={activePrDetail?.files ?? []}
+            onSelectPr={(pr) => void handleSelectPr(pr)}
+            onSelectPrFile={(p) => {
+              if (!selectedRepo || !activePrDetail) return;
+              void openPrFile(selectedRepo, activePrDetail, p, roundBaseSha);
+            }}
+            onExitPr={() => {
+              setActivePrDetail(null);
+              setPullDiff(null);
+              setMode('read');
+              if (selectedRepo && activeFilePath) {
+                void openFile(selectedRepo, activeFilePath, currentBranch);
+              }
+            }}
+            issues={issues}
+            onSelectIssue={(i) => void handleSelectIssue(i)}
+            activeTab={sidebarTab}
+            onTabChange={setSidebarTab}
+            onRefresh={() => {
+              if (selectedRepo) void loadRepoData(conn, selectedRepo, currentBranch);
+            }}
+            loading={loadingRepo}
+          />
+        )}
+
+        <main className="main-pane">
+          {/* Active PR Action Banner */}
+          {activePrDetail && (
+            <div className="pr-banner">
+              <div className="pr-banner-left">
+                <span className="pill pill-accent">PR #{activePrDetail.pr.number}</span>
+                <strong>{activePrDetail.pr.title}</strong>
+                <span style={{ color: 'var(--text-muted)' }}>
+                  {activePrDetail.pr.head.ref} → {activePrDetail.pr.base.ref} ·{' '}
+                  {activePrDetail.commits.length} commits
+                </span>
+              </div>
+              <div className="pr-banner-actions">
+                <button
+                  className="btn btn-sm"
+                  onClick={() => void handlePrVerdict('REQUEST_CHANGES')}
+                >
+                  <MessageSquareWarning size={13} /> Request Changes
+                </button>
+                <button
+                  className="btn btn-sm btn-success"
+                  onClick={() => void handlePrVerdict('APPROVED')}
+                >
+                  <Check size={13} /> Approve
+                </button>
+                {activePrDetail.pr.state === 'open' && !activePrDetail.pr.merged && (
+                  <button className="btn btn-sm btn-primary" onClick={() => void handleMergePr()}>
+                    <GitMerge size={13} /> Merge PR
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Center Canvas */}
+          {!fileData && mode !== 'diff' ? (
+            <div className="empty-state">
+              <BookOpen size={40} strokeWidth={1.4} />
+              <h2>欢迎使用 MarkPR</h2>
+              <p>
+                从左侧选择一篇 Markdown 文档开始阅读、划词批注或编辑；或者切换到 PR 标签页审阅 Agent 与协作者提交的改动。所有编辑与批注都原生落盘到你的私有 Gitea。
+              </p>
+              {selectedRepo && (
+                <button className="btn btn-primary" onClick={() => setShowNewFileModal(true)}>
+                  新建第一篇 Markdown 文档
+                </button>
+              )}
+            </div>
+          ) : mode === 'read' && fileData ? (
+            fileData.is_markdown && fileData.rendered ? (
+              <MarkdownReader
+                html={fileData.rendered.html}
+                rawContent={fileData.file.content}
+                theme={theme}
+                hasActivePr={!!activePrDetail}
+                activePrNumber={activePrDetail?.pr.number}
+                annotations={annotations}
+                focusedLine={focusedLine}
+                onJumpToEdit={(line) => {
+                  setJumpToLine(line);
+                  setMode('edit');
+                }}
+                onSubmitPrAnnotation={handleSubmitPrAnnotation}
+                onSubmitIssueAnnotation={handleSubmitIssueAnnotation}
+              />
+            ) : (
+              <div className="doc-scroll">
+                <article className="doc-paper">
+                  <pre className="code-block" style={{ margin: 0 }}>
+                    <code>{fileData.file.content}</code>
+                  </pre>
+                </article>
+              </div>
+            )
+          ) : mode === 'edit' && fileData ? (
+            <MarkdownEditor
+              value={editorText}
+              originalValue={fileData.file.content}
+              theme={theme}
+              jumpToLine={jumpToLine}
+              onChange={handleEditorChange}
+              onOpenCommitModal={() => setShowCommitModal(true)}
+              onOpenDraftDiff={() => void handleOpenDraftDiff()}
+              onDiscardDraft={() => {
+                if (!selectedRepo || !activeFilePath) return;
+                localStorage.removeItem(
+                  draftStorageKey(selectedRepo.full_name, activeRef, activeFilePath),
+                );
+                setEditorText(fileData.file.content);
+                setDraftDiff(null);
+                notify('已丢弃本地草稿');
+              }}
+            />
+          ) : (
+            <DiffViewer
+              diff={activeDiffResult}
+              titleLabel={activeDiffTitle}
+              theme={theme}
+              canAnnotatePr={!!activePrDetail && !draftDiff}
+              prCommits={activePrDetail?.commits}
+              lastReviewedCommit={activePrDetail?.last_reviewed_commit}
+              selectedBaseSha={roundBaseSha}
+              onChangeBaseSha={(sha) => {
+                setRoundBaseSha(sha);
+                if (selectedRepo && activePrDetail && activeFilePath) {
+                  void openPrFile(selectedRepo, activePrDetail, activeFilePath, sha);
+                }
+              }}
+              onAnnotatePr={handleSubmitPrAnnotation}
+            />
+          )}
+        </main>
+
+        {showRight && (
+          <AnnotationRail
+            annotations={annotations}
+            agentPrompt={agentPrompt}
+            toc={fileData?.rendered?.toc ?? []}
+            onFocusLine={(line) => {
+              setFocusedLine(null);
+              window.setTimeout(() => setFocusedLine(line), 20);
+              if (mode !== 'read') setMode('read');
+            }}
+            onReplyThread={async (issueOrPr, body) => {
+              if (!selectedRepo) return;
+              await api.postIssueComment(
+                conn,
+                selectedRepo.owner.login,
+                selectedRepo.name,
+                issueOrPr,
+                body,
+              );
+              notify(`已回复到 #${issueOrPr}`);
+              await loadAnnotations(
+                selectedRepo,
+                activeFilePath,
+                activePrDetail?.pr.number,
+                activeRef,
+              );
+            }}
+            onCloseIssue={async (issueNum) => {
+              if (!selectedRepo) return;
+              await api.updateIssueState(
+                conn,
+                selectedRepo.owner.login,
+                selectedRepo.name,
+                issueNum,
+                'closed',
+              );
+              notify(`已关闭 Issue #${issueNum}`);
+              const issRes = await api.listIssues(
+                conn,
+                selectedRepo.owner.login,
+                selectedRepo.name,
+                'open',
+              );
+              setIssues(issRes.issues);
+              await loadAnnotations(
+                selectedRepo,
+                activeFilePath,
+                activePrDetail?.pr.number,
+                activeRef,
+              );
+            }}
+            onCopyPrompt={() => notify('已复制结构化批注指令，可直接粘贴给 Agent 执行修改')}
+          />
+        )}
+      </div>
+
+      {/* Modals */}
+      {showConnectModal && (
+        <ConnectModal
+          initial={conn}
+          serverConfig={serverConfig}
+          canClose={!!user}
+          onClose={() => setShowConnectModal(false)}
+          onConnected={(nextConn, nextUser, ver) => {
+            setConn(nextConn);
+            localStorage.setItem(STORAGE_CONN_KEY, JSON.stringify(nextConn));
+            setUser(nextUser);
+            setGiteaVersion(ver);
+            setShowConnectModal(false);
+            notify(`已连接到 Gitea ${ver} (@${nextUser.login})`);
+          }}
+        />
+      )}
+
+      {showCommitModal && activeFilePath && (
+        <CommitPrModal
+          filePath={activeFilePath}
+          baseBranch={activePrDetail ? activePrDetail.pr.base.ref : currentBranch}
+          activePr={activePrDetail?.pr ?? null}
+          onClose={() => setShowCommitModal(false)}
+          onConfirm={handleSaveCommit}
+        />
+      )}
+
+      {showNewFileModal && (
+        <NewFileModal
+          baseBranch={currentBranch}
+          onClose={() => setShowNewFileModal(false)}
+          onCreate={handleCreateNewFile}
+        />
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}

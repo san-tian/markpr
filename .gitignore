@@ -1,0 +1,8 @@
+/target
+/web/node_modules
+/web/dist
+*.tsbuildinfo
+.env
+.env.local
+*.log
+.DS_Store

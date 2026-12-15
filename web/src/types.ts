@@ -1,0 +1,227 @@
+export interface ServerConfig {
+  version: string;
+  default_gitea_url: string;
+  allow_custom_url: boolean;
+  has_default_token: boolean;
+}
+
+export interface GiteaConnection {
+  url: string;
+  token: string;
+}
+
+export interface GiteaUser {
+  id: number;
+  login: string;
+  full_name: string;
+  avatar_url: string;
+}
+
+export interface GiteaRepo {
+  id: number;
+  name: string;
+  full_name: string;
+  description: string;
+  private: boolean;
+  default_branch: string;
+  html_url: string;
+  updated_at: string;
+  owner: GiteaUser;
+}
+
+export interface GiteaBranch {
+  name: string;
+  protected: boolean;
+}
+
+export interface TreeEntry {
+  path: string;
+  type: 'blob' | 'tree' | string;
+  size: number;
+  sha: string;
+}
+
+export interface TocEntry {
+  level: number;
+  text: string;
+  id: string;
+  line: number;
+}
+
+export interface RenderedMarkdown {
+  html: string;
+  toc: TocEntry[];
+  line_count: number;
+}
+
+export interface FileContent {
+  name: string;
+  path: string;
+  sha: string;
+  size: number;
+  html_url: string;
+  content: string;
+}
+
+export interface FileResponse {
+  file: FileContent;
+  is_markdown: boolean;
+  rendered: RenderedMarkdown | null;
+}
+
+export interface PrBranchRef {
+  label: string;
+  ref: string;
+  sha: string;
+}
+
+export interface GiteaPullRequest {
+  id: number;
+  number: number;
+  title: string;
+  body: string;
+  state: string;
+  draft: boolean;
+  merged: boolean;
+  mergeable: boolean;
+  comments: number;
+  html_url: string;
+  created_at: string;
+  updated_at: string;
+  user: GiteaUser;
+  head: PrBranchRef;
+  base: PrBranchRef;
+}
+
+export interface GiteaPullFile {
+  filename: string;
+  previous_filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  changes: number;
+}
+
+export interface GiteaPullCommit {
+  sha: string;
+  created: string;
+  commit: { message: string };
+  author?: GiteaUser | null;
+}
+
+export interface GiteaPullReview {
+  id: number;
+  body: string;
+  state: string;
+  commit_id: string;
+  submitted_at: string;
+  user?: GiteaUser | null;
+}
+
+export interface PullDetailResponse {
+  pr: GiteaPullRequest;
+  files: GiteaPullFile[];
+  commits: GiteaPullCommit[];
+  reviews: GiteaPullReview[];
+  conversation_count: number;
+  last_reviewed_commit: string | null;
+}
+
+export interface InlineSpan {
+  text: string;
+  emphasized: boolean;
+}
+
+export interface SourceDiffLine {
+  kind: 'equal' | 'delete' | 'insert';
+  old_line: number | null;
+  new_line: number | null;
+  spans: InlineSpan[];
+}
+
+export interface SourceDiffHunk {
+  header: string;
+  old_start: number;
+  new_start: number;
+  lines: SourceDiffLine[];
+}
+
+export interface RichDiffBlock {
+  id: number;
+  status: 'unchanged' | 'added' | 'removed' | 'modified';
+  old_line_start: number | null;
+  old_line_end: number | null;
+  new_line_start: number | null;
+  new_line_end: number | null;
+  html: string;
+}
+
+export interface DiffResult {
+  stats: { additions: number; deletions: number };
+  hunks: SourceDiffHunk[];
+  rich_blocks: RichDiffBlock[];
+}
+
+export interface PullDiffResponse {
+  path: string;
+  base_ref: string;
+  head_ref: string;
+  head_branch: string;
+  new_sha: string;
+  old_content: string;
+  new_content: string;
+  rendered_new: RenderedMarkdown;
+  diff: DiffResult;
+}
+
+export interface GiteaLabel {
+  id: number;
+  name: string;
+  color: string;
+}
+
+export interface GiteaIssue {
+  id: number;
+  number: number;
+  title: string;
+  body: string;
+  state: string;
+  comments: number;
+  html_url: string;
+  created_at: string;
+  updated_at: string;
+  labels: GiteaLabel[];
+  user: GiteaUser;
+}
+
+export interface UnifiedAnnotation {
+  id: string;
+  source: 'pr_review' | 'pr_comment' | 'issue' | 'issue_comment' | string;
+  issue_or_pr: number;
+  path: string;
+  line_start: number;
+  line_end: number;
+  quote: string;
+  kind: string;
+  body: string;
+  author: string;
+  avatar_url: string;
+  created_at: string;
+  resolved: boolean;
+  html_url: string;
+}
+
+export interface AnnotationsResponse {
+  annotations: UnifiedAnnotation[];
+  agent_prompt: string;
+}
+
+export interface SelectionDraft {
+  lineStart: number;
+  lineEnd: number;
+  quote: string;
+  prefix: string;
+  suffix: string;
+  rect: { top: number; left: number; width: number };
+  onOldLine?: boolean;
+}

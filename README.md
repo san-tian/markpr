@@ -1,0 +1,105 @@
+# MarkPR
+
+**Gitea / Forgejo-native Markdown Document Studio for Human + AI Agent Collaboration.**
+
+MarkPR gives your self-hosted Gitea (or Forgejo) repositories a fast, editorial-grade reading, editing, rich-diffing, and inline-annotation experience — while keeping **Gitea as the single source of truth** (zero separate database!). Every edit lands cleanly as a Gitea Commit/PR, and every highlight annotation lands natively in Gitea PR Review Comments or tracking Issues.
+
+---
+
+## Why MarkPR?
+
+When revising research papers, technical RFCs, or engineering plans with AI coding agents:
+
+- **Cloud docs (Notion / Feishu)** render beautifully, but lack Git history, crisp diffs, and local agent workflows.
+- **Git forges (Gitea / GitHub)** excel at PRs, but reviewing prose diffs and leaving highlight annotations feels like reviewing code.
+- **MarkPR bridges both**: a single-binary Rust (`axum`) server with an embedded React + CodeMirror 6 + KaTeX + Mermaid UI that speaks directly to the Gitea REST API.
+
+## Key Features
+
+- **Zero Database / Gitea-Native**: No SQLite, no Postgres, no sync drift. All files, commits, PRs, reviews, and issues live directly in your Gitea/Forgejo instance.
+- **Editorial Reading & Math/Diagrams**: Server-side Rust `pulldown-cmark` AST rendering with exact `data-line-start/end` source maps, TOC sidebar, KaTeX math (`$...$` / `$$...$$`), Mermaid diagrams, and Light/Dark themes.
+- **Diff-Safe Editing (CodeMirror 6)**: Edits raw Markdown directly without reformatting untouched lines, with live split preview, browser draft auto-save, local draft diff preview, and one-click **Commit to PR** (creates a branch + PR or appends to the active PR).
+- **Rendered Rich Diff + Source Word Diff + Round Diff**:
+  - **Rendered Diff**: Word-level CJK & Latin inline diffs rendered directly in prose (`<del>` / `<ins>`), powered by Rust's `similar` crate.
+  - **Source Diff**: Line + intra-line emphasis diff with clickable `+` buttons to post Gitea PR Review Comments on any line.
+  - **Round Diff**: Compare `HEAD` against the last review commit (or any prior PR commit) to verify what an AI agent changed in the latest revision round.
+- **Text-Selection Annotations → Gitea PR / Issue**:
+  - Highlight any text in the rendered view to post a **Gitea PR Review Comment** (automatically falls back to an anchored PR conversation comment if the line is outside the diff hunk) or an anchored **Gitea Issue** (`[Doc Review] <path>` or standalone Issue).
+  - Invisible `<!-- markpr:v1 ... -->` text-quote anchors keep annotations re-anchored even after lines shift.
+- **First-Class AI Agent Loop**:
+  - One-click **Copy Agent Prompt** in the UI exports all unresolved annotations with exact file paths, line ranges, and excerpts.
+  - Built-in CLI subcommands (`markpr review list`, `markpr review reply`, `markpr pr open`) let agents fetch annotations and respond directly from the terminal.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[Browser UI<br/>Reader · CodeMirror 6 · Rich Diff] <-->|HTTP / JSON| S[MarkPR Single Binary<br/>Rust axum + pulldown-cmark + similar]
+    A[AI Agent / CLI<br/>markpr review list] <-->|Gitea REST API| G[(Self-Hosted Gitea / Forgejo<br/>Repos · Branches · PRs · Reviews · Issues)]
+    S <-->|Gitea REST API| G
+```
+
+## Quick Start
+
+### Option 1: Docker Compose (Recommended for NAS / Self-Hosting)
+
+```bash
+git clone https://github.com/san-tian/markpr.git
+cd markpr
+# Edit MARKPR_DEFAULT_GITEA_URL / MARKPR_PUBLIC_GITEA_URL in docker-compose.yml
+docker compose up -d --build
+```
+
+Open `http://<your-host>:3080` and connect using a Gitea **Personal Access Token** (Settings → Applications → Generate Token with `write:repository`, `write:issue`, `read:user`).
+
+### Option 2: Build Single Binary from Source
+
+```bash
+# 1. Build frontend
+cd web && npm ci && npm run build && cd ..
+
+# 2. Build Rust binary (embeds web/dist via rust-embed)
+cargo build --release
+
+# 3. Run server
+./target/release/markpr serve \
+  --bind 0.0.0.0:3080 \
+  --default-gitea-url http://127.0.0.1:3000
+```
+
+## Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `MARKPR_BIND` | `0.0.0.0:3080` | Server listen address |
+| `MARKPR_DEFAULT_GITEA_URL` | — | Internal/default Gitea URL used by the backend |
+| `MARKPR_PUBLIC_GITEA_URL` | — | Browser-facing Gitea URL for "Open in Gitea" links (auto-translated to internal URL on API calls) |
+| `MARKPR_ALLOW_CUSTOM_URL` | `true` | Allow users to connect to arbitrary Gitea URLs from the UI |
+| `MARKPR_DEFAULT_TOKEN` | — | Optional fallback PAT for strictly private single-user deployments |
+
+## Agent CLI Usage
+
+```bash
+export GITEA_URL="http://127.0.0.1:3000"
+export GITEA_TOKEN="your-pat"
+
+# Fetch all unresolved annotations for a PR as an agent-ready prompt
+markpr review list --repo owner/docs --pr 12
+
+# Fetch as structured JSON (filterable by file path)
+markpr review list --repo owner/docs --pr 12 --path plans/paper.md --json
+
+# Reply to a PR or tracking Issue after pushing fixes
+markpr review reply --repo owner/docs --issue 12 --body "Addressed all 3 annotations in commit abc1234."
+
+# Open a PR from an agent branch
+markpr pr open --repo owner/docs --head agent/revise-intro --base main --title "docs: tighten intro"
+```
+
+## Tip: Semantic Line Breaks for Clean Diffs
+
+In Markdown and LaTeX, putting **one sentence per line** keeps rendered paragraphs identical while making Git diffs and inline annotations dramatically cleaner.
+
+## License
+
+MIT

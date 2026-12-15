@@ -1,0 +1,18 @@
+services:
+  markpr:
+    build: .
+    container_name: markpr
+    restart: unless-stopped
+    ports:
+      - "3080:3080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      MARKPR_BIND: "0.0.0.0:3080"
+      # Internal URL MarkPR uses to reach Gitea (e.g. Gitea on the same Docker host)
+      MARKPR_DEFAULT_GITEA_URL: "http://host.docker.internal:3000"
+      # Optional public URL shown in the UI and used for "Open in Gitea" links
+      MARKPR_PUBLIC_GITEA_URL: "http://localhost:3000"
+      MARKPR_ALLOW_CUSTOM_URL: "true"
+      # Optional: set a default token ONLY on a strictly private network
+      # MARKPR_DEFAULT_TOKEN: ""

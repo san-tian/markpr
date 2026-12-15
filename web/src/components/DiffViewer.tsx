@@ -1,0 +1,339 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Code2, FileDiff, MessageSquarePlus, Send, Sparkles } from 'lucide-react';
+import { hydrateRenderedMarkdown } from '../renderHydrate';
+import type { DiffResult, GiteaPullCommit, RichDiffBlock, SelectionDraft } from '../types';
+
+interface Props {
+  diff: DiffResult | null;
+  titleLabel: string;
+  theme: 'light' | 'dark';
+  canAnnotatePr: boolean;
+  prCommits?: GiteaPullCommit[];
+  lastReviewedCommit?: string | null;
+  selectedBaseSha?: string;
+  onChangeBaseSha?: (sha: string) => void;
+  onAnnotatePr: (draft: SelectionDraft, body: string, kind: string) => Promise<void>;
+}
+
+export const DiffViewer: React.FC<Props> = ({
+  diff,
+  titleLabel,
+  theme,
+  canAnnotatePr,
+  prCommits,
+  lastReviewedCommit,
+  selectedBaseSha,
+  onChangeBaseSha,
+  onAnnotatePr,
+}) => {
+  const [viewMode, setViewMode] = useState<'rendered' | 'source'>('rendered');
+  const [showUnchanged, setShowUnchanged] = useState(true);
+  const richContainerRef = useRef<HTMLDivElement>(null);
+
+  // Active inline comment composer for source diff or rich block
+  const [activeCommentTarget, setActiveCommentTarget] = useState<{
+    key: string;
+    lineStart: number;
+    lineEnd: number;
+    quote: string;
+    onOldLine?: boolean;
+  } | null>(null);
+  const [commentBody, setCommentBody] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (viewMode !== 'rendered') return;
+    void hydrateRenderedMarkdown(richContainerRef.current, theme);
+  }, [diff, viewMode, showUnchanged, theme]);
+
+  async function submitInlineComment() {
+    if (!activeCommentTarget || !commentBody.trim()) return;
+    setSubmitting(true);
+    try {
+      await onAnnotatePr(
+        {
+          lineStart: activeCommentTarget.lineStart,
+          lineEnd: activeCommentTarget.lineEnd,
+          quote: activeCommentTarget.quote,
+          prefix: '',
+          suffix: '',
+          rect: { top: 0, left: 0, width: 0 },
+          onOldLine: activeCommentTarget.onOldLine,
+        },
+        commentBody.trim(),
+        'suggestion',
+      );
+      setActiveCommentTarget(null);
+      setCommentBody('');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function openBlockComment(block: RichDiffBlock) {
+    const isOldOnly = block.new_line_start == null;
+    const ls = block.new_line_start ?? block.old_line_start ?? 1;
+    const le = block.new_line_end ?? block.old_line_end ?? ls;
+    // Strip HTML tags for concise excerpt
+    const tmp = document.createElement('div');
+    tmp.innerHTML = block.html;
+    const quote = (tmp.textContent || '').trim().slice(0, 200);
+    setActiveCommentTarget({
+      key: `rich-${block.id}`,
+      lineStart: ls,
+      lineEnd: le,
+      quote,
+      onOldLine: isOldOnly,
+    });
+    setCommentBody('');
+  }
+
+  if (!diff) {
+    return (
+      <div className="empty-state">
+        <FileDiff size={36} strokeWidth={1.5} />
+        <h2>暂无可对比的 Diff</h2>
+        <p>打开一个 Pull Request 查看变更文件，或在编辑器中修改文档后点击「预览改动 Diff」。</p>
+      </div>
+    );
+  }
+
+  const visibleRichBlocks = showUnchanged
+    ? diff.rich_blocks
+    : diff.rich_blocks.filter((b) => b.status !== 'unchanged');
+
+  return (
+    <div className="diff-shell">
+      <div className="diff-toolbar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: 13 }}>{titleLabel}</strong>
+          <span className="pill pill-add">+{diff.stats.additions}</span>
+          <span className="pill pill-del">-{diff.stats.deletions}</span>
+
+          {prCommits && prCommits.length > 1 && onChangeBaseSha && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>对比基线：</span>
+              <select
+                className="select-input"
+                style={{ width: 'auto', padding: '4px 8px', fontSize: 12 }}
+                value={selectedBaseSha ?? ''}
+                onChange={(e) => onChangeBaseSha(e.target.value)}
+              >
+                <option value="">全部改动 (PR Base ← HEAD)</option>
+                {lastReviewedCommit && (
+                  <option value={lastReviewedCommit}>
+                    🎯 本轮增量 (上次 Review {lastReviewedCommit.slice(0, 7)} ← HEAD)
+                  </option>
+                )}
+                {prCommits.slice(0, -1).map((c, idx) => (
+                  <option key={c.sha} value={c.sha}>
+                    自提交 #{idx + 1} ({c.sha.slice(0, 7)}) {c.commit.message.split('\n')[0].slice(0, 32)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {viewMode === 'rendered' && (
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={showUnchanged}
+                onChange={(e) => setShowUnchanged(e.target.checked)}
+              />
+              显示未改段落
+            </label>
+          )}
+          <div className="segmented">
+            <button
+              className={viewMode === 'rendered' ? 'active' : ''}
+              onClick={() => setViewMode('rendered')}
+            >
+              <Sparkles size={13} /> 渲染态 Diff
+            </button>
+            <button
+              className={viewMode === 'source' ? 'active' : ''}
+              onClick={() => setViewMode('source')}
+            >
+              <Code2 size={13} /> 源码词级 Diff
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="doc-scroll">
+        {diff.stats.additions === 0 && diff.stats.deletions === 0 ? (
+          <div className="empty-state" style={{ height: 'auto' }}>
+            <h2>当前对比范围没有差异</h2>
+            <p>两个版本的内容完全一致。</p>
+          </div>
+        ) : viewMode === 'rendered' ? (
+          <article className="doc-paper">
+            <div ref={richContainerRef} className="prose">
+              {visibleRichBlocks.map((block) => (
+                <div key={block.id} className={`rich-diff-block status-${block.status}`}>
+                  {canAnnotatePr && (
+                    <button
+                      className="btn btn-sm block-annotate-btn"
+                      onClick={() => openBlockComment(block)}
+                      title="在此段落落一条 Gitea PR Review 批注"
+                    >
+                      <MessageSquarePlus size={12} /> 批注
+                    </button>
+                  )}
+                  <div dangerouslySetInnerHTML={{ __html: block.html }} />
+                  {activeCommentTarget?.key === `rich-${block.id}` && (
+                    <div className="inline-diff-composer" style={{ marginTop: 10, borderRadius: 8 }}>
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                        提交 PR Review 批注到{' '}
+                        <strong>
+                          L{activeCommentTarget.lineStart}
+                          {activeCommentTarget.lineEnd > activeCommentTarget.lineStart
+                            ? `–L${activeCommentTarget.lineEnd}`
+                            : ''}
+                        </strong>
+                      </div>
+                      <textarea
+                        className="textarea-input"
+                        rows={3}
+                        autoFocus
+                        placeholder="写下你的审阅意见（Ctrl/Cmd + Enter 提交到 Gitea PR）..."
+                        value={commentBody}
+                        onChange={(e) => setCommentBody(e.target.value)}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                            e.preventDefault();
+                            void submitInlineComment();
+                          }
+                        }}
+                      />
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 8 }}>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => setActiveCommentTarget(null)}
+                          disabled={submitting}
+                        >
+                          取消
+                        </button>
+                        <button
+                          className="btn btn-sm btn-primary"
+                          onClick={() => void submitInlineComment()}
+                          disabled={submitting || !commentBody.trim()}
+                        >
+                          <Send size={12} /> {submitting ? '提交中...' : '发布批注'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </article>
+        ) : (
+          <div className="source-diff-card">
+            {diff.hunks.map((hunk, hIdx) => (
+              <div key={hIdx}>
+                <div className="diff-hunk-header">{hunk.header}</div>
+                {hunk.lines.map((line, lIdx) => {
+                  const rowKey = `src-${hIdx}-${lIdx}`;
+                  const lineText = line.spans.map((s) => s.text).join('');
+                  const isDel = line.kind === 'delete';
+                  const targetLine = isDel ? line.old_line ?? 1 : line.new_line ?? 1;
+                  return (
+                    <React.Fragment key={rowKey}>
+                      <div className={`diff-line-row ${line.kind}`}>
+                        <div className="diff-gutter">{line.old_line ?? ''}</div>
+                        <div className="diff-gutter">{line.new_line ?? ''}</div>
+                        <div className="diff-action-gutter">
+                          {canAnnotatePr && (
+                            <button
+                              className="diff-plus-btn"
+                              title={`在第 ${targetLine} 行添加 PR 批注`}
+                              onClick={() => {
+                                setActiveCommentTarget({
+                                  key: rowKey,
+                                  lineStart: targetLine,
+                                  lineEnd: targetLine,
+                                  quote: lineText.trim().slice(0, 200),
+                                  onOldLine: isDel,
+                                });
+                                setCommentBody('');
+                              }}
+                            >
+                              +
+                            </button>
+                          )}
+                        </div>
+                        <div className="diff-code-cell">
+                          <span style={{ display: 'inline-block', width: 14, opacity: 0.65 }}>
+                            {line.kind === 'insert' ? '+' : line.kind === 'delete' ? '-' : ' '}
+                          </span>
+                          {line.spans.map((sp, sIdx) => (
+                            <span
+                              key={sIdx}
+                              className={
+                                sp.emphasized
+                                  ? line.kind === 'insert'
+                                    ? 'diff-emph-insert'
+                                    : line.kind === 'delete'
+                                      ? 'diff-emph-delete'
+                                      : ''
+                                  : ''
+                              }
+                            >
+                              {sp.text}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      {activeCommentTarget?.key === rowKey && (
+                        <div className="inline-diff-composer">
+                          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                            在第 <strong>L{targetLine}</strong> 行提交 Gitea PR 行级评论
+                          </div>
+                          <textarea
+                            className="textarea-input"
+                            rows={3}
+                            autoFocus
+                            placeholder="输入批注或修改要求..."
+                            value={commentBody}
+                            onChange={(e) => setCommentBody(e.target.value)}
+                            onKeyDown={(e) => {
+                              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                                e.preventDefault();
+                                void submitInlineComment();
+                              }
+                            }}
+                          />
+                          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 8 }}>
+                            <button
+                              className="btn btn-sm"
+                              onClick={() => setActiveCommentTarget(null)}
+                              disabled={submitting}
+                            >
+                              取消
+                            </button>
+                            <button
+                              className="btn btn-sm btn-primary"
+                              onClick={() => void submitInlineComment()}
+                              disabled={submitting || !commentBody.trim()}
+                            >
+                              <Send size={12} /> {submitting ? '提交中...' : '提交到 Gitea PR'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
