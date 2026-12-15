@@ -254,6 +254,56 @@ impl GiteaClient {
         })
     }
 
+    pub async fn get_raw_bytes(
+        &self,
+        owner: &str,
+        repo: &str,
+        path: &str,
+        git_ref: Option<&str>,
+    ) -> Result<(Vec<u8>, String)> {
+        let encoded_path = encode_repo_path(path);
+        let q = match git_ref {
+            Some(r) if !r.is_empty() => format!("?ref={}", urlencoding::encode(r)),
+            _ => String::new(),
+        };
+        let url = self.api_url(&format!(
+            "/repos/{}/{}/raw/{}{}",
+            encode_seg(owner),
+            encode_seg(repo),
+            encoded_path,
+            q
+        ));
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| AppError::Upstream(502, format!("Cannot reach Gitea: {e}")))?;
+        let status = resp.status();
+        if !status.is_success() {
+            if status.as_u16() == 404 {
+                return Err(AppError::NotFound(format!("Asset not found: {path}")));
+            }
+            return Err(AppError::Upstream(status.as_u16(), status.to_string()));
+        }
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                mime_guess::from_path(path)
+                    .first_or_octet_stream()
+                    .to_string()
+            });
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed reading asset bytes: {e}")))?
+            .to_vec();
+        Ok((bytes, content_type))
+    }
+
     pub async fn commit_file(
         &self,
         owner: &str,

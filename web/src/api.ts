@@ -95,10 +95,13 @@ export const api = {
     );
   },
 
-  renderMarkdown: (content: string) =>
+  renderMarkdown: (
+    content: string,
+    ctx?: { owner?: string; repo?: string; path?: string; ref?: string },
+  ) =>
     apiFetch<RenderedMarkdown>('/render', null, {
       method: 'POST',
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, ...ctx }),
     }),
 
   diffRaw: (old_content: string, new_content: string) =>

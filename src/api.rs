@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::HeaderMap;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
@@ -11,10 +12,10 @@ use serde_json::{json, Value};
 use crate::anchor::{encode_annotated_body, parse_annotated_body, reanchor_lines, AnnotationAnchor};
 use crate::assets::serve_static;
 use crate::config::AppConfig;
-use crate::diff::{compute_diff, DiffResult};
+use crate::diff::{compute_diff, compute_diff_with_base, DiffResult};
 use crate::error::{AppError, Result};
 use crate::gitea::{CreateReviewCommentInput, GiteaClient};
-use crate::markdown::render_markdown;
+use crate::markdown::{render_markdown_with_base, ImageBase};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -36,6 +37,7 @@ pub fn build_router(config: AppConfig) -> Router {
         .route("/repos/{owner}/{repo}/branches", get(list_branches))
         .route("/repos/{owner}/{repo}/tree", get(get_tree))
         .route("/repos/{owner}/{repo}/file", get(get_file))
+        .route("/repos/{owner}/{repo}/raw/{*path}", get(get_raw_file))
         .route("/repos/{owner}/{repo}/save", post(save_file))
         .route("/repos/{owner}/{repo}/pulls", get(list_pulls))
         .route("/repos/{owner}/{repo}/pulls/{index}", get(get_pull_detail))
@@ -76,12 +78,26 @@ pub fn build_router(config: AppConfig) -> Router {
         .with_state(state)
 }
 
+fn parse_cookie<'a>(headers: &'a HeaderMap, key: &str) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        let trimmed = part.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim() == key {
+                return urlencoding::decode(v.trim()).ok().map(|s| s.into_owned());
+            }
+        }
+    }
+    None
+}
+
 fn client_from_headers(state: &AppState, headers: &HeaderMap) -> Result<GiteaClient> {
     let header_url = headers
         .get("x-gitea-url")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .or_else(|| parse_cookie(headers, "markpr_url").filter(|s| !s.is_empty()));
 
     let url = if state.config.allow_custom_url {
         header_url
@@ -110,6 +126,7 @@ fn client_from_headers(state: &AppState, headers: &HeaderMap) -> Result<GiteaCli
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+        .or_else(|| parse_cookie(headers, "markpr_token").filter(|s| !s.is_empty()))
         .or_else(|| state.config.default_token.clone())
         .ok_or_else(|| AppError::Unauthorized("Please provide a Gitea Personal Access Token".into()))?;
 
@@ -135,13 +152,47 @@ async fn public_config(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
-async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
+async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Response> {
     let client = client_from_headers(&state, &headers)?;
     let (user, version) = tokio::try_join!(client.current_user(), client.version())?;
-    Ok(Json(json!({
+    let mut resp = Json(json!({
         "user": user,
         "gitea_version": version,
-    })))
+    }))
+    .into_response();
+
+    // Persist session cookies scoped to /api so browser <img> asset requests authenticate cleanly
+    if let Some(u) = headers
+        .get("x-gitea-url")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(val) = format!(
+            "markpr_url={}; Path=/api; HttpOnly; SameSite=Lax",
+            urlencoding::encode(u)
+        )
+        .parse()
+        {
+            resp.headers_mut().append(header::SET_COOKIE, val);
+        }
+    }
+    if let Some(t) = headers
+        .get("x-gitea-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(val) = format!(
+            "markpr_token={}; Path=/api; HttpOnly; SameSite=Lax",
+            urlencoding::encode(t)
+        )
+        .parse()
+        {
+            resp.headers_mut().append(header::SET_COOKIE, val);
+        }
+    }
+    Ok(resp)
 }
 
 async fn list_repos(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>> {
@@ -153,11 +204,51 @@ async fn list_repos(State(state): State<AppState>, headers: HeaderMap) -> Result
 #[derive(Deserialize)]
 struct RenderReq {
     content: String,
+    owner: Option<String>,
+    repo: Option<String>,
+    path: Option<String>,
+    #[serde(rename = "ref")]
+    git_ref: Option<String>,
 }
 
 async fn render_preview(Json(req): Json<RenderReq>) -> Json<Value> {
-    let rendered = render_markdown(&req.content);
+    let base = match (req.owner, req.repo, req.path) {
+        (Some(owner), Some(repo), Some(doc_path))
+            if !owner.is_empty() && !repo.is_empty() && !doc_path.is_empty() =>
+        {
+            Some(ImageBase {
+                owner,
+                repo,
+                doc_path,
+                git_ref: req.git_ref,
+            })
+        }
+        _ => None,
+    };
+    let rendered = render_markdown_with_base(&req.content, base.as_ref());
     Json(json!(rendered))
+}
+
+async fn get_raw_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo, path)): Path<(String, String, String)>,
+    Query(q): Query<RefQuery>,
+) -> Result<Response> {
+    let client = client_from_headers(&state, &headers)?;
+    let clean_path = path.trim_start_matches('/');
+    let (bytes, content_type) = client
+        .get_raw_bytes(&owner, &repo, clean_path, q.git_ref.as_deref())
+        .await?;
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "private, max-age=300".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
@@ -224,8 +315,14 @@ async fn get_file(
         .get_file(&owner, &repo, &q.path, q.git_ref.as_deref())
         .await?;
     let is_markdown = is_markdown_path(&file.path);
+    let img_base = ImageBase {
+        owner,
+        repo,
+        doc_path: file.path.clone(),
+        git_ref: q.git_ref,
+    };
     let rendered = if is_markdown {
-        Some(render_markdown(&file.content))
+        Some(render_markdown_with_base(&file.content, Some(&img_base)))
     } else {
         None
     };
@@ -489,8 +586,14 @@ async fn get_pull_file_diff(
             Err(e) => return Err(e),
         };
 
-    let diff = compute_diff(&old_content, &new_content);
-    let rendered_new = render_markdown(&new_content);
+    let img_base = ImageBase {
+        owner,
+        repo,
+        doc_path: q.path.clone(),
+        git_ref: Some(head_ref.clone()),
+    };
+    let diff = compute_diff_with_base(&old_content, &new_content, Some(&img_base));
+    let rendered_new = render_markdown_with_base(&new_content, Some(&img_base));
 
     Ok(Json(json!({
         "path": q.path,

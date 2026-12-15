@@ -1,7 +1,7 @@
 use serde::Serialize;
 use similar::{ChangeTag, TextDiff};
 
-use crate::markdown::{escape_html, render_markdown, sanitize_html};
+use crate::markdown::{escape_html, render_markdown_with_base, sanitize_html, ImageBase};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DiffStats {
@@ -50,8 +50,16 @@ pub struct DiffResult {
 }
 
 pub fn compute_diff(old: &str, new: &str) -> DiffResult {
+    compute_diff_with_base(old, new, None)
+}
+
+pub fn compute_diff_with_base(
+    old: &str,
+    new: &str,
+    image_base: Option<&ImageBase>,
+) -> DiffResult {
     let (stats, hunks) = compute_source_diff(old, new);
-    let rich_blocks = compute_rich_diff(old, new);
+    let rich_blocks = compute_rich_diff(old, new, image_base);
     DiffResult {
         stats,
         hunks,
@@ -283,7 +291,7 @@ fn is_list_item(trimmed: &str) -> bool {
     j > 0 && j + 1 < bytes.len() && bytes[j] == b'.' && bytes[j + 1] == b' '
 }
 
-fn compute_rich_diff(old: &str, new: &str) -> Vec<RichDiffBlock> {
+fn compute_rich_diff(old: &str, new: &str, image_base: Option<&ImageBase>) -> Vec<RichDiffBlock> {
     let old_blocks = split_markdown_blocks(old);
     let new_blocks = split_markdown_blocks(new);
     let old_texts: Vec<&str> = old_blocks.iter().map(|b| b.text.as_str()).collect();
@@ -303,7 +311,7 @@ fn compute_rich_diff(old: &str, new: &str) -> Vec<RichDiffBlock> {
                 for offset in 0..*len {
                     let ob = &old_blocks[*old_index + offset];
                     let nb = &new_blocks[*new_index + offset];
-                    let rendered = render_markdown(&nb.text);
+                    let rendered = render_markdown_with_base(&nb.text, image_base);
                     out.push(RichDiffBlock {
                         id: next_id,
                         status: "unchanged".into(),
@@ -321,7 +329,7 @@ fn compute_rich_diff(old: &str, new: &str) -> Vec<RichDiffBlock> {
             } => {
                 for offset in 0..*old_len {
                     let ob = &old_blocks[*old_index + offset];
-                    let rendered = render_markdown(&ob.text);
+                    let rendered = render_markdown_with_base(&ob.text, image_base);
                     out.push(RichDiffBlock {
                         id: next_id,
                         status: "removed".into(),
@@ -339,7 +347,7 @@ fn compute_rich_diff(old: &str, new: &str) -> Vec<RichDiffBlock> {
             } => {
                 for offset in 0..*new_len {
                     let nb = &new_blocks[*new_index + offset];
-                    let rendered = render_markdown(&nb.text);
+                    let rendered = render_markdown_with_base(&nb.text, image_base);
                     out.push(RichDiffBlock {
                         id: next_id,
                         status: "added".into(),
@@ -370,7 +378,7 @@ fn compute_rich_diff(old: &str, new: &str) -> Vec<RichDiffBlock> {
                             old_line_end: Some(ob.line_end),
                             new_line_start: None,
                             new_line_end: None,
-                            html: render_markdown(&ob.text).html,
+                            html: render_markdown_with_base(&ob.text, image_base).html,
                         });
                         next_id += 1;
                         out.push(RichDiffBlock {
@@ -380,7 +388,7 @@ fn compute_rich_diff(old: &str, new: &str) -> Vec<RichDiffBlock> {
                             old_line_end: None,
                             new_line_start: Some(nb.line_start),
                             new_line_end: Some(nb.line_end),
-                            html: render_markdown(&nb.text).html,
+                            html: render_markdown_with_base(&nb.text, image_base).html,
                         });
                         next_id += 1;
                     } else {
@@ -406,7 +414,7 @@ fn compute_rich_diff(old: &str, new: &str) -> Vec<RichDiffBlock> {
                         old_line_end: Some(ob.line_end),
                         new_line_start: None,
                         new_line_end: None,
-                        html: render_markdown(&ob.text).html,
+                        html: render_markdown_with_base(&ob.text, image_base).html,
                     });
                     next_id += 1;
                 }
@@ -419,7 +427,7 @@ fn compute_rich_diff(old: &str, new: &str) -> Vec<RichDiffBlock> {
                         old_line_end: None,
                         new_line_start: Some(nb.line_start),
                         new_line_end: Some(nb.line_end),
-                        html: render_markdown(&nb.text).html,
+                        html: render_markdown_with_base(&nb.text, image_base).html,
                     });
                     next_id += 1;
                 }

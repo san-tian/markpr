@@ -16,6 +16,7 @@ interface Props {
   originalValue: string;
   theme: 'light' | 'dark';
   jumpToLine: number | null;
+  imageContext?: { owner: string; repo: string; path: string; ref: string };
   onChange: (next: string) => void;
   onOpenCommitModal: () => void;
   onOpenDraftDiff: () => void;
@@ -40,6 +41,7 @@ export const MarkdownEditor: React.FC<Props> = ({
   originalValue,
   theme,
   jumpToLine,
+  imageContext,
   onChange,
   onOpenCommitModal,
   onOpenDraftDiff,
@@ -156,14 +158,14 @@ export const MarkdownEditor: React.FC<Props> = ({
     if (!splitPreview) return;
     const timer = window.setTimeout(async () => {
       try {
-        const res = await api.renderMarkdown(value);
+        const res = await api.renderMarkdown(value, imageContext);
         setPreviewHtml(res.html);
       } catch {
         // Ignore transient render failure
       }
     }, 160);
     return () => window.clearTimeout(timer);
-  }, [value, splitPreview]);
+  }, [value, splitPreview, imageContext]);
 
   useEffect(() => {
     if (!splitPreview) return;

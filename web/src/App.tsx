@@ -777,6 +777,16 @@ export default function App() {
               originalValue={fileData.file.content}
               theme={theme}
               jumpToLine={jumpToLine}
+              imageContext={
+                selectedRepo && activeFilePath
+                  ? {
+                      owner: selectedRepo.owner.login,
+                      repo: selectedRepo.name,
+                      path: activeFilePath,
+                      ref: activeRef,
+                    }
+                  : undefined
+              }
               onChange={handleEditorChange}
               onOpenCommitModal={() => setShowCommitModal(true)}
               onOpenDraftDiff={() => void handleOpenDraftDiff()}

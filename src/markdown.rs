@@ -19,7 +19,69 @@ pub struct RenderedMarkdown {
     pub line_count: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct ImageBase {
+    pub owner: String,
+    pub repo: String,
+    pub doc_path: String,
+    pub git_ref: Option<String>,
+}
+
+impl ImageBase {
+    pub fn resolve_url(&self, dest: &str) -> String {
+        let trimmed = dest.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("http://")
+            || trimmed.starts_with("https://")
+            || trimmed.starts_with("data:")
+            || trimmed.starts_with('/')
+            || trimmed.starts_with('#')
+        {
+            return trimmed.to_string();
+        }
+        let dir = self
+            .doc_path
+            .rsplit_once('/')
+            .map(|(d, _)| d)
+            .unwrap_or("");
+        let mut parts: Vec<&str> = if dir.is_empty() {
+            Vec::new()
+        } else {
+            dir.split('/').filter(|s| !s.is_empty()).collect()
+        };
+        for seg in trimmed.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                other => parts.push(other),
+            }
+        }
+        let resolved = parts
+            .into_iter()
+            .map(|s| urlencoding::encode(s).into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        let q = match self.git_ref.as_deref() {
+            Some(r) if !r.is_empty() => format!("?ref={}", urlencoding::encode(r)),
+            _ => String::new(),
+        };
+        format!(
+            "/api/repos/{}/{}/raw/{}{}",
+            urlencoding::encode(&self.owner),
+            urlencoding::encode(&self.repo),
+            resolved,
+            q
+        )
+    }
+}
+
 pub fn render_markdown(source: &str) -> RenderedMarkdown {
+    render_markdown_with_base(source, None)
+}
+
+pub fn render_markdown_with_base(source: &str, image_base: Option<&ImageBase>) -> RenderedMarkdown {
     let line_starts = compute_line_starts(source);
     let line_count = if source.is_empty() {
         0
@@ -164,6 +226,9 @@ pub fn render_markdown(source: &str) -> RenderedMarkdown {
                     ));
                 }
                 Tag::Image { dest_url, title, .. } => {
+                    let resolved_url = image_base
+                        .map(|b| b.resolve_url(&dest_url))
+                        .unwrap_or_else(|| dest_url.to_string());
                     let title_attr = if title.is_empty() {
                         String::new()
                     } else {
@@ -171,7 +236,7 @@ pub fn render_markdown(source: &str) -> RenderedMarkdown {
                     };
                     target.push_str(&format!(
                         "<img src=\"{}\"{title_attr} alt=\"",
-                        escape_attr(&dest_url)
+                        escape_attr(&resolved_url)
                     ));
                 }
                 Tag::Table(_) => {
@@ -425,5 +490,20 @@ mod tests {
         assert!(out.html.contains("data-line-start=\"3\""));
         assert!(out.html.contains("class=\"math-inline\""));
         assert!(out.html.contains("class=\"mermaid-block\""));
+
+        let base = ImageBase {
+            owner: "demo".into(),
+            repo: "docs".into(),
+            doc_path: "vla-paper/twinvla-paper.md".into(),
+            git_ref: Some("main".into()),
+        };
+        let with_img = render_markdown_with_base(
+            "![Fig 1](figures/fig1.png) and ![Ext](https://example.com/a.png)",
+            Some(&base),
+        );
+        assert!(with_img
+            .html
+            .contains("src=\"/api/repos/demo/docs/raw/vla-paper/figures/fig1.png?ref=main\""));
+        assert!(with_img.html.contains("src=\"https://example.com/a.png\""));
     }
 }
