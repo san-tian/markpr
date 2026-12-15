@@ -21,14 +21,18 @@ interface PdfPageProps {
   pageNumber: number;
   totalPages: number;
   scale: number;
+  dpr: number;
   defaultSize: { width: number; height: number };
 }
+
+const MAX_CANVAS_DIM = 4096;
 
 const PdfPageView: React.FC<PdfPageProps> = ({
   doc,
   pageNumber,
   totalPages,
   scale,
+  dpr,
   defaultSize,
 }) => {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -36,8 +40,8 @@ const PdfPageView: React.FC<PdfPageProps> = ({
   const textLayerRef = useRef<HTMLDivElement>(null);
   const [isNearViewport, setIsNearViewport] = useState(pageNumber <= 3);
   const [dims, setDims] = useState<{ width: number; height: number }>({
-    width: defaultSize.width * scale,
-    height: defaultSize.height * scale,
+    width: Math.max(1, Math.round(defaultSize.width * scale)),
+    height: Math.max(1, Math.round(defaultSize.height * scale)),
   });
 
   useEffect(() => {
@@ -45,11 +49,12 @@ const PdfPageView: React.FC<PdfPageProps> = ({
     if (!el) return;
     const obs = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setIsNearViewport(true);
+        const entry = entries[entries.length - 1];
+        if (entry) {
+          setIsNearViewport(entry.isIntersecting);
         }
       },
-      { rootMargin: '600px 0px' },
+      { rootMargin: '1400px 0px' },
     );
     obs.observe(el);
     return () => obs.disconnect();
@@ -57,13 +62,24 @@ const PdfPageView: React.FC<PdfPageProps> = ({
 
   useEffect(() => {
     setDims({
-      width: defaultSize.width * scale,
-      height: defaultSize.height * scale,
+      width: Math.max(1, Math.round(defaultSize.width * scale)),
+      height: Math.max(1, Math.round(defaultSize.height * scale)),
     });
   }, [defaultSize.width, defaultSize.height, scale]);
 
   useEffect(() => {
-    if (!isNearViewport) return;
+    if (!isNearViewport) {
+      // Release off-screen HiDPI bitmap memory while preserving wrapper dimensions
+      const canvas = canvasRef.current;
+      if (canvas && (canvas.width > 0 || canvas.height > 0)) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      if (textLayerRef.current && textLayerRef.current.childElementCount > 0) {
+        textLayerRef.current.innerHTML = '';
+      }
+      return;
+    }
     let cancelled = false;
     let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
     let textLayerInstance: { cancel: () => void } | null = null;
@@ -77,29 +93,47 @@ const PdfPageView: React.FC<PdfPageProps> = ({
         pageRef = page;
 
         const viewport = page.getViewport({ scale });
-        setDims({ width: viewport.width, height: viewport.height });
+        const cssWidth = Math.max(1, Math.round(viewport.width));
+        const cssHeight = Math.max(1, Math.round(viewport.height));
+        setDims({ width: cssWidth, height: cssHeight });
 
         const canvas = canvasRef.current;
         if (!canvas) return;
-        const ctx = canvas.getContext('2d');
+        const ctx = canvas.getContext('2d', { alpha: false });
         if (!ctx) return;
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${viewport.height}px`;
+        // Supersample at >= 2.5x even on 1x monitors (up to 3.0x on Retina) and
+        // pass the official pdf.js `transform` matrix so glyph caches and embedded
+        // figures render at full backing resolution without subpixel blur.
+        const targetScale = Math.min(Math.max(dpr * 1.5, 2.5), 3.0);
+        const maxScale = Math.min(MAX_CANVAS_DIM / cssWidth, MAX_CANVAS_DIM / cssHeight);
+        const outputScale = Math.max(1, Math.min(targetScale, maxScale));
 
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        renderTask = page.render({ canvasContext: ctx, viewport, canvas });
+        const pixelWidth = Math.max(1, Math.round(cssWidth * outputScale));
+        const pixelHeight = Math.max(1, Math.round(cssHeight * outputScale));
+        canvas.width = pixelWidth;
+        canvas.height = pixelHeight;
+        canvas.style.width = `${cssWidth}px`;
+        canvas.style.height = `${cssHeight}px`;
+
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+
+        const scaleX = pixelWidth / viewport.width;
+        const scaleY = pixelHeight / viewport.height;
+        const transform =
+          scaleX !== 1 || scaleY !== 1 ? [scaleX, 0, 0, scaleY, 0, 0] : undefined;
+
+        renderTask = page.render({ canvasContext: ctx, viewport, canvas, transform });
         await renderTask.promise;
         if (cancelled) return;
 
         const textHost = textLayerRef.current;
         if (textHost) {
           textHost.innerHTML = '';
-          textHost.style.width = `${viewport.width}px`;
-          textHost.style.height = `${viewport.height}px`;
+          textHost.style.width = `${cssWidth}px`;
+          textHost.style.height = `${cssHeight}px`;
           textHost.style.setProperty('--total-scale-factor', String(viewport.scale));
           const textContent = await page.getTextContent();
           if (cancelled) return;
@@ -136,7 +170,7 @@ const PdfPageView: React.FC<PdfPageProps> = ({
         }
       }
     };
-  }, [doc, pageNumber, scale, isNearViewport]);
+  }, [doc, pageNumber, scale, dpr, isNearViewport]);
 
   return (
     <div className="pdf-page-block" data-pdf-page={pageNumber}>
@@ -186,12 +220,25 @@ export const PdfPreview: React.FC<Props> = ({
     height: 792,
   });
   const [containerWidth, setContainerWidth] = useState(760);
+  const [dpr, setDpr] = useState(() => window.devicePixelRatio || 1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     onContainerRef?.(hostRef.current);
   }, [onContainerRef]);
+
+  // Track devicePixelRatio changes (monitor switch / browser zoom)
+  useEffect(() => {
+    const syncDpr = () => setDpr(window.devicePixelRatio || 1);
+    window.addEventListener('resize', syncDpr);
+    const mq = window.matchMedia?.(`(resolution: ${dpr}dppx)`);
+    mq?.addEventListener?.('change', syncDpr);
+    return () => {
+      window.removeEventListener('resize', syncDpr);
+      mq?.removeEventListener?.('change', syncDpr);
+    };
+  }, [dpr]);
 
   // Measure container width for fit-width mode
   useEffect(() => {
@@ -336,7 +383,7 @@ export const PdfPreview: React.FC<Props> = ({
 
   const effectiveScale =
     zoom === 'fit'
-      ? Math.max(0.65, Math.min(2.0, (containerWidth - 56) / Math.max(baseSize.width, 300)))
+      ? Math.max(0.65, Math.min(2.2, (containerWidth - 36) / Math.max(baseSize.width, 300)))
       : zoom;
 
   return (
@@ -359,6 +406,7 @@ export const PdfPreview: React.FC<Props> = ({
             pageNumber={pageNum}
             totalPages={numPages}
             scale={effectiveScale}
+            dpr={dpr}
             defaultSize={baseSize}
           />
         ))}
