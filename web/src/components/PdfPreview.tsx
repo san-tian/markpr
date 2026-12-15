@@ -182,7 +182,11 @@ const PdfPageView: React.FC<PdfPageProps> = ({
         className="pdf-page-canvas-wrap"
         style={{ width: dims.width, height: dims.height }}
       >
-        <canvas ref={canvasRef} className="pdf-page-canvas" />
+        <canvas
+          ref={canvasRef}
+          className="pdf-page-canvas"
+          style={{ width: dims.width, height: dims.height }}
+        />
         <div ref={textLayerRef} className="textLayer" />
       </div>
     </div>
@@ -197,6 +201,7 @@ interface Props {
   jumpToHeading?: { text: string; nonce: number } | null;
   onNumPages?: (n: number) => void;
   onCurrentPageChange?: (p: number) => void;
+  onEffectiveScaleChange?: (scale: number) => void;
   onContainerRef?: (el: HTMLDivElement | null) => void;
   onMouseUp?: () => void;
 }
@@ -209,6 +214,7 @@ export const PdfPreview: React.FC<Props> = ({
   jumpToHeading,
   onNumPages,
   onCurrentPageChange,
+  onEffectiveScaleChange,
   onContainerRef,
   onMouseUp,
 }) => {
@@ -219,7 +225,7 @@ export const PdfPreview: React.FC<Props> = ({
     width: 612,
     height: 792,
   });
-  const [containerWidth, setContainerWidth] = useState(760);
+  const [availableWidth, setAvailableWidth] = useState(640);
   const [dpr, setDpr] = useState(() => window.devicePixelRatio || 1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -240,17 +246,27 @@ export const PdfPreview: React.FC<Props> = ({
     };
   }, [dpr]);
 
-  // Measure container width for fit-width mode
+  // Measure scroll viewport inner width (not hostRef, which expands to max-content when zoomed)
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
+    const viewport = el.parentElement ?? el;
     const update = () => {
-      const w = el.clientWidth;
-      if (w > 120) setContainerWidth(w);
+      const vcs = window.getComputedStyle(viewport);
+      const hcs = window.getComputedStyle(el);
+      const padX =
+        (parseFloat(vcs.paddingLeft) || 0) +
+        (parseFloat(vcs.paddingRight) || 0) +
+        (parseFloat(hcs.paddingLeft) || 0) +
+        (parseFloat(hcs.paddingRight) || 0);
+      const inner = Math.floor(viewport.clientWidth - padX - 8);
+      if (inner > 120) {
+        setAvailableWidth((prev) => (Math.abs(prev - inner) >= 2 ? inner : prev));
+      }
     };
     update();
     const ro = new ResizeObserver(update);
-    ro.observe(el);
+    ro.observe(viewport);
     return () => ro.disconnect();
   }, []);
 
@@ -383,8 +399,12 @@ export const PdfPreview: React.FC<Props> = ({
 
   const effectiveScale =
     zoom === 'fit'
-      ? Math.max(0.65, Math.min(2.2, (containerWidth - 36) / Math.max(baseSize.width, 300)))
+      ? Math.max(0.35, Math.min(2.2, availableWidth / Math.max(baseSize.width, 300)))
       : zoom;
+
+  useEffect(() => {
+    onEffectiveScaleChange?.(effectiveScale);
+  }, [effectiveScale, onEffectiveScaleChange]);
 
   return (
     <div ref={hostRef} className="pdf-pages-host" onMouseUp={onMouseUp}>

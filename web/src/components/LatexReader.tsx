@@ -6,6 +6,7 @@ import {
   Columns2,
   Download,
   FileText,
+  Hand,
   Loader2,
   Maximize2,
   MessageSquarePlus,
@@ -120,6 +121,18 @@ export const LatexReader: React.FC<Props> = ({
 }) => {
   const [viewMode, setViewMode] = useState<LatexViewMode>('pdf');
   const [zoom, setZoom] = useState<number | 'fit'>('fit');
+  const renderedScaleRef = useRef<number>(1.0);
+  const [panMode, setPanMode] = useState(false);
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
+  const panDragRef = useRef<{
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+    moved: boolean;
+  } | null>(null);
+  const justPannedRef = useRef(false);
   const [compiling, setCompiling] = useState(false);
   const [compileResult, setCompileResult] = useState<LatexCompileResult | null>(null);
   const [compileError, setCompileError] = useState<string | null>(null);
@@ -250,13 +263,104 @@ export const LatexReader: React.FC<Props> = ({
     const maxTop = Math.max(visibleTop, visibleBottom - popH);
     top = Math.min(Math.max(top, visibleTop), maxTop);
 
+    const visibleLeft = activeScroller.scrollLeft + 12;
     const idealLeft = selection.rect.left - popW / 2;
-    const maxLeft = Math.max(12, activeScroller.clientWidth - popW - 12);
-    const left = Math.min(Math.max(idealLeft, 12), maxLeft);
+    const maxLeft = Math.max(
+      visibleLeft,
+      activeScroller.scrollLeft + activeScroller.clientWidth - popW - 12,
+    );
+    const left = Math.min(Math.max(idealLeft, visibleLeft), maxLeft);
     setPopoverPos({ top, left });
   }, [selection, composing]);
 
+  // Hold Space for temporary hand-pan cursor on the PDF pane
+  useEffect(() => {
+    if (viewMode === 'source') return;
+    const isTypingTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && !e.repeat && !composing && !isTypingTarget(e.target)) {
+        e.preventDefault();
+        setSpacePressed(true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpacePressed(false);
+    };
+    const onBlur = () => setSpacePressed(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [viewMode, composing]);
+
+  // Global mousemove/mouseup listeners while actively dragging the PDF viewport
+  useEffect(() => {
+    if (!isPanning) return;
+    const onMouseMove = (e: MouseEvent) => {
+      const drag = panDragRef.current;
+      const scroller = pdfScrollRef.current;
+      if (!drag || !scroller) return;
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+        drag.moved = true;
+      }
+      scroller.scrollLeft = drag.scrollLeft - dx;
+      scroller.scrollTop = drag.scrollTop - dy;
+    };
+    const endPan = () => {
+      if (panDragRef.current?.moved) {
+        justPannedRef.current = true;
+        window.setTimeout(() => {
+          justPannedRef.current = false;
+        }, 120);
+      }
+      panDragRef.current = null;
+      setIsPanning(false);
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', endPan);
+    window.addEventListener('blur', endPan);
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', endPan);
+      window.removeEventListener('blur', endPan);
+    };
+  }, [isPanning]);
+
+  function handlePdfScrollMouseDown(e: React.MouseEvent<HTMLDivElement>) {
+    const scroller = pdfScrollRef.current;
+    if (!scroller) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('.selection-popover, button, input, textarea, a')) return;
+
+    const isMiddleButton = e.button === 1;
+    const isLeftButton = e.button === 0;
+    const onEmptyCanvas = isLeftButton && !target?.closest('.pdf-page-canvas-wrap');
+    const shouldPan = isMiddleButton || (isLeftButton && (panMode || spacePressed)) || onEmptyCanvas;
+    if (!shouldPan) return;
+
+    e.preventDefault();
+    panDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      scrollLeft: scroller.scrollLeft,
+      scrollTop: scroller.scrollTop,
+      moved: false,
+    };
+    setIsPanning(true);
+  }
+
   function handlePdfMouseUp() {
+    if (panMode || spacePressed || isPanning || justPannedRef.current) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) {
       if (!composing) setSelection(null);
@@ -599,8 +703,8 @@ export const LatexReader: React.FC<Props> = ({
                 title="缩小"
                 onClick={() =>
                   setZoom((z) => {
-                    const base = z === 'fit' ? 1.15 : z;
-                    return Math.max(0.6, Number((base - 0.15).toFixed(2)));
+                    const base = z === 'fit' ? renderedScaleRef.current : z;
+                    return Math.max(0.4, Number((base - 0.15).toFixed(2)));
                   })
                 }
               >
@@ -625,12 +729,23 @@ export const LatexReader: React.FC<Props> = ({
                 title="放大"
                 onClick={() =>
                   setZoom((z) => {
-                    const base = z === 'fit' ? 1.15 : z;
-                    return Math.min(2.2, Number((base + 0.15).toFixed(2)));
+                    const base = z === 'fit' ? renderedScaleRef.current : z;
+                    return Math.min(2.5, Number((base + 0.15).toFixed(2)));
                   })
                 }
               >
                 <ZoomIn size={13} />
+              </button>
+              <button
+                className={`btn btn-sm ${panMode ? 'btn-primary' : 'btn-ghost'}`}
+                title="抓手拖动查看（也可随时按住空格键或鼠标中键拖动）"
+                onClick={() => {
+                  setPanMode((v) => !v);
+                  setSelection(null);
+                  setComposing(false);
+                }}
+              >
+                <Hand size={12} /> 拖动
               </button>
             </div>
           )}
@@ -785,7 +900,11 @@ export const LatexReader: React.FC<Props> = ({
         )}
 
         {(viewMode === 'pdf' || viewMode === 'split') && (
-          <div ref={pdfScrollRef} className="latex-pdf-scroll">
+          <div
+            ref={pdfScrollRef}
+            className={`latex-pdf-scroll ${panMode || spacePressed ? 'is-pan-mode' : ''} ${isPanning ? 'is-panning' : ''}`}
+            onMouseDown={handlePdfScrollMouseDown}
+          >
             {compileError && (
               <div className="pdf-status-card pdf-status-error">{compileError}</div>
             )}
@@ -808,6 +927,9 @@ export const LatexReader: React.FC<Props> = ({
                 jumpToHeading={focusedHeading}
                 onNumPages={setNumPages}
                 onCurrentPageChange={setCurrentPage}
+                onEffectiveScaleChange={(s) => {
+                  renderedScaleRef.current = s;
+                }}
                 onContainerRef={(el) => {
                   pdfHostRef.current = el;
                 }}

@@ -815,7 +815,7 @@ a:hover {
 .editor-preview-pane {
   flex: 1 1 0;
   min-width: 0;
-  overflow-y: auto;
+  overflow: auto;
   padding: 28px 34px;
   background: var(--bg-canvas);
   border-left: 1px solid var(--border);
@@ -1364,7 +1364,26 @@ a:hover {
   min-width: 0;
   overflow: auto;
   background: var(--bg-canvas);
-  padding: 18px 20px 64px;
+  padding: 18px 0 64px;
+}
+
+.latex-pdf-scroll.is-pan-mode {
+  cursor: grab;
+  user-select: none;
+}
+
+.latex-pdf-scroll.is-pan-mode .textLayer {
+  pointer-events: none;
+}
+
+.latex-pdf-scroll.is-panning,
+.latex-pdf-scroll.is-panning * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+.latex-pdf-scroll.is-panning .textLayer {
+  pointer-events: none !important;
 }
 
 .latex-source-scroll {
@@ -1432,9 +1451,12 @@ a:hover {
 .pdf-pages-host {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: 18px;
-  width: 100%;
+  min-width: 100%;
+  width: max-content;
+  padding: 0 20px;
+  box-sizing: border-box;
 }
 
 .pdf-page-block {
@@ -1442,6 +1464,8 @@ a:hover {
   flex-direction: column;
   align-items: center;
   gap: 6px;
+  margin-inline: auto;
+  flex-shrink: 0;
 }
 
 .pdf-page-label {
