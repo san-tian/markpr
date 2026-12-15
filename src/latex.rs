@@ -315,55 +315,59 @@ pub fn extract_latex_toc(source: &str) -> Vec<TocEntry> {
     toc
 }
 
-fn scan_pages_count_in_text(text: &str) -> (usize, usize) {
+fn scan_pages_count_in_bytes(data: &[u8]) -> (usize, usize) {
     let mut max_count = 0usize;
+    let mut leaf_count = 0usize;
     let mut search_from = 0usize;
-    while let Some(rel) = text[search_from..].find("/Type") {
-        let pos = search_from + rel;
-        let window_end = (pos + 240).min(text.len());
-        let window = &text[pos..window_end];
-        let after_type = window["/Type".len()..].trim_start();
-        if after_type.starts_with("/Pages")
+
+    while let Some(pos) = find_bytes(data, b"/Type", search_from) {
+        let window_end = (pos + 240).min(data.len());
+        let window = &data[pos..window_end];
+
+        // Skip whitespace after `/Type`
+        let mut idx = 5;
+        while idx < window.len() && window[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        let after_type = &window[idx..];
+
+        if after_type.starts_with(b"/Pages")
             && !after_type
-                .as_bytes()
-                .get("/Pages".len())
+                .get(6)
                 .map(|b| b.is_ascii_alphanumeric())
                 .unwrap_or(false)
         {
-            if let Some(cpos) = window.find("/Count") {
-                let digits: String = window[cpos + "/Count".len()..]
-                    .trim_start()
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect();
-                if let Ok(n) = digits.parse::<usize>() {
-                    if n > max_count {
-                        max_count = n;
+            if let Some(cpos) = find_bytes(window, b"/Count", 0) {
+                let mut d = cpos + 6;
+                while d < window.len() && window[d].is_ascii_whitespace() {
+                    d += 1;
+                }
+                let start = d;
+                while d < window.len() && window[d].is_ascii_digit() {
+                    d += 1;
+                }
+                if d > start {
+                    if let Ok(s) = std::str::from_utf8(&window[start..d]) {
+                        if let Ok(n) = s.parse::<usize>() {
+                            if n > max_count {
+                                max_count = n;
+                            }
+                        }
                     }
                 }
             }
-        }
-        search_from = pos + 5;
-    }
-
-    // Fallback leaf `/Type /Page` count
-    let mut leaf_count = 0usize;
-    let mut from = 0usize;
-    while let Some(rel) = text[from..].find("/Type") {
-        let pos = from + rel;
-        let window_end = (pos + 24).min(text.len());
-        let after_type = text[pos + 5..window_end].trim_start();
-        if after_type.starts_with("/Page")
+        } else if after_type.starts_with(b"/Page")
             && !after_type
-                .as_bytes()
                 .get(5)
                 .map(|b| b.is_ascii_alphanumeric())
                 .unwrap_or(false)
         {
             leaf_count += 1;
         }
-        from = pos + 5;
+
+        search_from = pos + 5;
     }
+
     (max_count, leaf_count)
 }
 
@@ -380,8 +384,7 @@ fn find_bytes(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
 /// Count pages in a PDF byte slice, supporting both plain PDFs and PDF 1.5 compressed
 /// object streams (`/ObjStm` with zlib `/FlateDecode`, as emitted by Tectonic / xdvipdfmx).
 pub fn count_pdf_pages(pdf_bytes: &[u8]) -> usize {
-    let text = String::from_utf8_lossy(pdf_bytes);
-    let (mut max_count, mut leaf_count) = scan_pages_count_in_text(&text);
+    let (mut max_count, mut leaf_count) = scan_pages_count_in_bytes(pdf_bytes);
 
     // Also inspect zlib-compressed streams (where xdvipdfmx stores /Type/Pages/Count N)
     let mut cursor = 0usize;
@@ -405,9 +408,8 @@ pub fn count_pdf_pages(pdf_bytes: &[u8]) -> usize {
             let mut dec = ZlibDecoder::new(raw_stream);
             let mut out = Vec::new();
             if dec.by_ref().take(512 * 1024).read_to_end(&mut out).is_ok() {
-                let s = String::from_utf8_lossy(&out);
-                if s.contains("/Pages") || s.contains("/Page") {
-                    let (mc, lc) = scan_pages_count_in_text(&s);
+                if find_bytes(&out, b"/Page", 0).is_some() {
+                    let (mc, lc) = scan_pages_count_in_bytes(&out);
                     if mc > max_count {
                         max_count = mc;
                     }
@@ -1006,6 +1008,12 @@ Some text.
     fn counts_pdf_pages_from_pages_dict() {
         let fake_pdf = b"%PDF-1.5\n1 0 obj\n<< /Type /Pages /Kids [2 0 R 3 0 R] /Count 12 >>\nendobj\n";
         assert_eq!(count_pdf_pages(fake_pdf), 12);
+
+        // Also test binary non-UTF-8 bytes after /Type (must never panic on char boundaries)
+        let mut binary_pdf = Vec::from(&b"%PDF-1.5\n/Type /Catalog "[..]);
+        binary_pdf.extend_from_slice(&[0xff; 300]);
+        binary_pdf.extend_from_slice(b"\n<</Type/Pages/Count 19>>");
+        assert_eq!(count_pdf_pages(&binary_pdf), 19);
     }
 
     #[test]
