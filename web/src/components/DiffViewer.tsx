@@ -12,7 +12,7 @@ interface Props {
   lastReviewedCommit?: string | null;
   selectedBaseSha?: string;
   onChangeBaseSha?: (sha: string) => void;
-  onAnnotatePr: (draft: SelectionDraft, body: string, kind: string) => Promise<void>;
+  onAnnotatePr: (draft: SelectionDraft, body: string) => Promise<void>;
 }
 
 export const DiffViewer: React.FC<Props> = ({
@@ -61,7 +61,6 @@ export const DiffViewer: React.FC<Props> = ({
           onOldLine: activeCommentTarget.onOldLine,
         },
         commentBody.trim(),
-        'suggestion',
       );
       setActiveCommentTarget(null);
       setCommentBody('');

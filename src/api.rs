@@ -1244,10 +1244,9 @@ pub fn format_agent_prompt(
             item.path.clone()
         };
         out.push_str(&format!(
-            "{}. **[{}]** ({}, #{}, by @{})\n",
+            "{}. **[{}]** (#{}, by @{})\n",
             idx + 1,
             loc,
-            item.kind,
             item.issue_or_pr,
             item.author
         ));

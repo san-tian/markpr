@@ -77,6 +77,7 @@ impl ImageBase {
     }
 }
 
+#[allow(dead_code)]
 pub fn render_markdown(source: &str) -> RenderedMarkdown {
     render_markdown_with_base(source, None)
 }

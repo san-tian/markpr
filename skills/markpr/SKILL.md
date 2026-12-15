@@ -74,9 +74,9 @@ When the user says they left annotations/comments in MarkPR (either on a PR or o
    # Structured JSON output
    ./scripts/markpr-env.sh review list --repo <owner>/<repo> --pr <PR_NUMBER> --json
    ```
-2. Review every unresolved item carefully (`path`, `line_start..line_end`, `quote`, `kind`, `body`):
-   - `suggestion` / `delete` / actionable `comment`: apply the requested edit precisely on the PR's head branch (or create a new PR branch if annotations came from a main-branch Issue).
-   - `question`: do not invent speculative prose changes; answer clearly in the PR/Issue reply.
+2. Review every unresolved comment carefully (`path`, `line_start..line_end`, `quote`, `body`):
+   - If the comment requests an edit, rewrite, or deletion: apply the change precisely on the PR's head branch (or create a new PR branch if the comment came from a main-branch Issue).
+   - If the comment asks a question rather than requesting a prose edit: answer clearly in the PR/Issue reply without making speculative text changes.
 3. Verify the diff is clean and minimal:
    ```bash
    git diff

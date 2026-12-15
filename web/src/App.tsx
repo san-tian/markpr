@@ -431,7 +431,6 @@ export default function App() {
   const handleSubmitPrAnnotation = async (
     draft: SelectionDraft,
     body: string,
-    kind: string,
   ) => {
     if (!selectedRepo || !activePrDetail || !activeFilePath) return;
     const res = await api.annotatePull(
@@ -446,7 +445,7 @@ export default function App() {
         quote: draft.quote,
         prefix: draft.prefix,
         suffix: draft.suffix,
-        kind,
+        kind: 'comment',
         body,
         commit_id: activePrDetail.pr.head.sha,
         on_old_line: draft.onOldLine,
@@ -468,7 +467,6 @@ export default function App() {
   const handleSubmitIssueAnnotation = async (
     draft: SelectionDraft,
     body: string,
-    kind: string,
     standalone: boolean,
   ) => {
     if (!selectedRepo || !activeFilePath) return;
@@ -479,7 +477,7 @@ export default function App() {
       quote: draft.quote,
       prefix: draft.prefix,
       suffix: draft.suffix,
-      kind,
+      kind: 'comment',
       body,
       standalone_issue: standalone,
     });

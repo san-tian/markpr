@@ -21,10 +21,9 @@ MarkPR embeds an invisible HTML metadata comment at the bottom of Gitea PR Revie
 
 Reviewer comment text here.
 
-<!-- markpr:v1 {"path":"plans/paper.md","line_start":12,"line_end":14,"quote":"Excerpt selected by reviewer","prefix":"...before ","suffix":" after...","kind":"suggestion"} -->
+<!-- markpr:v1 {"path":"plans/paper.md","line_start":12,"line_end":14,"quote":"Excerpt selected by reviewer","prefix":"...before ","suffix":" after...","kind":"comment"} -->
 ```
 
-- `kind` values: `suggestion`, `comment`, `question`, `delete`.
 - Document tracking issues on `main` use title `[Doc Review] <path>` and label `markpr`.
 
 ## MarkPR HTTP Endpoints

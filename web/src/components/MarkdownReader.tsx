@@ -12,21 +12,13 @@ interface Props {
   annotations: UnifiedAnnotation[];
   focusedLine: number | null;
   onJumpToEdit: (line: number) => void;
-  onSubmitPrAnnotation: (draft: SelectionDraft, body: string, kind: string) => Promise<void>;
+  onSubmitPrAnnotation: (draft: SelectionDraft, body: string) => Promise<void>;
   onSubmitIssueAnnotation: (
     draft: SelectionDraft,
     body: string,
-    kind: string,
     standalone: boolean,
   ) => Promise<void>;
 }
-
-const KINDS = [
-  { id: 'suggestion', label: '建议修改' },
-  { id: 'comment', label: '批注' },
-  { id: 'question', label: '疑问' },
-  { id: 'delete', label: '建议删减' },
-];
 
 export const MarkdownReader: React.FC<Props> = ({
   html,
@@ -45,7 +37,6 @@ export const MarkdownReader: React.FC<Props> = ({
   const [selection, setSelection] = useState<SelectionDraft | null>(null);
   const [composerTarget, setComposerTarget] = useState<'pr' | 'issue' | null>(null);
   const [commentBody, setCommentBody] = useState('');
-  const [kind, setKind] = useState('suggestion');
   const [standaloneIssue, setStandaloneIssue] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -176,9 +167,9 @@ export const MarkdownReader: React.FC<Props> = ({
     setSubmitting(true);
     try {
       if (composerTarget === 'pr') {
-        await onSubmitPrAnnotation(selection, commentBody.trim(), kind);
+        await onSubmitPrAnnotation(selection, commentBody.trim());
       } else {
-        await onSubmitIssueAnnotation(selection, commentBody.trim(), kind, standaloneIssue);
+        await onSubmitIssueAnnotation(selection, commentBody.trim(), standaloneIssue);
       }
       setSelection(null);
       setComposerTarget(null);
@@ -255,24 +246,11 @@ export const MarkdownReader: React.FC<Props> = ({
                 {selection.quote}
               </div>
 
-              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                {KINDS.map((k) => (
-                  <button
-                    key={k.id}
-                    type="button"
-                    className={`btn btn-sm ${kind === k.id ? 'btn-primary' : ''}`}
-                    onClick={() => setKind(k.id)}
-                  >
-                    {k.label}
-                  </button>
-                ))}
-              </div>
-
               <textarea
                 className="textarea-input"
                 rows={3}
                 autoFocus
-                placeholder="输入批注或给 Agent 的修改建议（Ctrl/Cmd + Enter 提交）..."
+                placeholder="输入评论或修改意见（Ctrl/Cmd + Enter 提交）..."
                 value={commentBody}
                 onChange={(e) => setCommentBody(e.target.value)}
                 onKeyDown={(e) => {
