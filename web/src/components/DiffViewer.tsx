@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Code2, FileDiff, MessageSquarePlus, Send, Sparkles } from 'lucide-react';
+import { Code2, FileDiff, MessageSquarePlus, Plus, Send, Sparkles } from 'lucide-react';
 import { hydrateRenderedMarkdown } from '../renderHydrate';
 import type { DiffResult, GiteaPullCommit, RichDiffBlock, SelectionDraft } from '../types';
 
@@ -13,6 +13,7 @@ interface Props {
   selectedBaseSha?: string;
   onChangeBaseSha?: (sha: string) => void;
   onAnnotatePr: (draft: SelectionDraft, body: string) => Promise<void>;
+  onStageAnnotation: (draft: SelectionDraft, body: string) => void;
 }
 
 export const DiffViewer: React.FC<Props> = ({
@@ -25,6 +26,7 @@ export const DiffViewer: React.FC<Props> = ({
   selectedBaseSha,
   onChangeBaseSha,
   onAnnotatePr,
+  onStageAnnotation,
 }) => {
   const [viewMode, setViewMode] = useState<'rendered' | 'source'>('rendered');
   const [showUnchanged, setShowUnchanged] = useState(true);
@@ -45,6 +47,24 @@ export const DiffViewer: React.FC<Props> = ({
     if (viewMode !== 'rendered') return;
     void hydrateRenderedMarkdown(richContainerRef.current, theme);
   }, [diff, viewMode, showUnchanged, theme]);
+
+  function stageInlineComment() {
+    if (!activeCommentTarget || !commentBody.trim()) return;
+    onStageAnnotation(
+      {
+        lineStart: activeCommentTarget.lineStart,
+        lineEnd: activeCommentTarget.lineEnd,
+        quote: activeCommentTarget.quote,
+        prefix: '',
+        suffix: '',
+        rect: { top: 0, bottom: 0, left: 0, width: 0 },
+        onOldLine: activeCommentTarget.onOldLine,
+      },
+      commentBody.trim(),
+    );
+    setActiveCommentTarget(null);
+    setCommentBody('');
+  }
 
   async function submitInlineComment() {
     if (!activeCommentTarget || !commentBody.trim()) return;
@@ -217,11 +237,18 @@ export const DiffViewer: React.FC<Props> = ({
                           取消
                         </button>
                         <button
+                          className="btn btn-sm"
+                          onClick={stageInlineComment}
+                          disabled={submitting || !commentBody.trim()}
+                        >
+                          <Plus size={12} /> 加入暂存区
+                        </button>
+                        <button
                           className="btn btn-sm btn-primary"
                           onClick={() => void submitInlineComment()}
                           disabled={submitting || !commentBody.trim()}
                         >
-                          <Send size={12} /> {submitting ? '提交中...' : '发布批注'}
+                          <Send size={12} /> {submitting ? '提交中...' : '直接发 PR'}
                         </button>
                       </div>
                     </div>
@@ -316,11 +343,18 @@ export const DiffViewer: React.FC<Props> = ({
                               取消
                             </button>
                             <button
+                              className="btn btn-sm"
+                              onClick={stageInlineComment}
+                              disabled={submitting || !commentBody.trim()}
+                            >
+                              <Plus size={12} /> 加入暂存区
+                            </button>
+                            <button
                               className="btn btn-sm btn-primary"
                               onClick={() => void submitInlineComment()}
                               disabled={submitting || !commentBody.trim()}
                             >
-                              <Send size={12} /> {submitting ? '提交中...' : '提交到 Gitea PR'}
+                              <Send size={12} /> {submitting ? '提交中...' : '直接发 PR'}
                             </button>
                           </div>
                         </div>

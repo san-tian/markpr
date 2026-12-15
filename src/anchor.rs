@@ -1,7 +1,106 @@
 use serde::{Deserialize, Serialize};
 
 const MARKER_PREFIX: &str = "<!-- markpr:v1 ";
+const BATCH_MARKER_PREFIX: &str = "<!-- markpr:v1-batch ";
 const MARKER_SUFFIX: &str = " -->";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BatchAnnotationItem {
+    pub path: String,
+    pub line_start: usize,
+    pub line_end: usize,
+    #[serde(default)]
+    pub quote: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub suffix: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BatchAnnotationPayload {
+    pub path: String,
+    pub items: Vec<BatchAnnotationItem>,
+}
+
+/// Format multiple staged annotations into a single clean Markdown Gitea Issue/PR body
+/// with an invisible structured batch marker for UI & Agent CLI parsing.
+pub fn encode_batch_body(
+    path: &str,
+    git_ref: Option<&str>,
+    summary: Option<&str>,
+    items: &[BatchAnnotationItem],
+) -> String {
+    let mut sections = Vec::new();
+    let ref_note = git_ref
+        .filter(|r| !r.trim().is_empty())
+        .map(|r| format!(" (`{r}`)"))
+        .unwrap_or_default();
+    let mut header = format!(
+        "Document review for `{path}`{ref_note} — **{} comment{}** submitted via MarkPR.",
+        items.len(),
+        if items.len() == 1 { "" } else { "s" }
+    );
+    if let Some(s) = summary.map(str::trim).filter(|s| !s.is_empty()) {
+        header.push_str(&format!("\n\n{s}"));
+    }
+    sections.push(header);
+
+    let mut safe_items = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let ls = item.line_start.max(1);
+        let le = item.line_end.max(ls);
+        let loc = if le > ls {
+            format!("{}:L{ls}-L{le}", item.path)
+        } else {
+            format!("{}:L{ls}", item.path)
+        };
+        let mut block = format!("### {}. `{loc}`\n", idx + 1);
+        let q = item.quote.trim();
+        if !q.is_empty() {
+            let quoted = q
+                .lines()
+                .take(6)
+                .map(|l| format!("> {l}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            block.push_str(&format!("\n{quoted}\n"));
+        }
+        block.push_str(&format!("\n{}", item.body.trim()));
+        sections.push(block);
+
+        safe_items.push(BatchAnnotationItem {
+            path: item.path.clone(),
+            line_start: ls,
+            line_end: le,
+            quote: truncate_chars(&item.quote, 400),
+            prefix: truncate_chars(&item.prefix, 60),
+            suffix: truncate_chars(&item.suffix, 60),
+            body: item.body.trim().to_string(),
+        });
+    }
+
+    let payload = BatchAnnotationPayload {
+        path: path.to_string(),
+        items: safe_items,
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let escaped = json.replace("-->", "--\\u003e");
+        sections.push(format!("{BATCH_MARKER_PREFIX}{escaped}{MARKER_SUFFIX}"));
+    }
+
+    sections.join("\n\n---\n\n")
+}
+
+/// Extract embedded batch annotations from a merged MarkPR Issue or PR comment if present.
+pub fn parse_batch_body(raw: &str) -> Option<BatchAnnotationPayload> {
+    let start = raw.rfind(BATCH_MARKER_PREFIX)?;
+    let after = &raw[start + BATCH_MARKER_PREFIX.len()..];
+    let end_rel = after.find(MARKER_SUFFIX)?;
+    let json_str = after[..end_rel].trim();
+    serde_json::from_str::<BatchAnnotationPayload>(json_str).ok()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AnnotationAnchor {
@@ -214,5 +313,35 @@ mod tests {
         let shifted_doc = "# New Intro\n\nAdded paragraph.\n\nWe overlap VLM and flow matching on RTX 4090D.\n";
         let (s, e) = reanchor_lines(shifted_doc, parsed.anchor.as_ref().unwrap());
         assert_eq!((s, e), (5, 5));
+
+        let batch = encode_batch_body(
+            "plans/vla.md",
+            Some("main"),
+            Some("Round 1 review"),
+            &[
+                BatchAnnotationItem {
+                    path: "plans/vla.md".into(),
+                    line_start: 10,
+                    line_end: 12,
+                    quote: "first quote".into(),
+                    prefix: String::new(),
+                    suffix: String::new(),
+                    body: "Tighten wording".into(),
+                },
+                BatchAnnotationItem {
+                    path: "plans/vla.md".into(),
+                    line_start: 30,
+                    line_end: 30,
+                    quote: "second quote".into(),
+                    prefix: String::new(),
+                    suffix: String::new(),
+                    body: "Add citation".into(),
+                },
+            ],
+        );
+        let parsed_batch = parse_batch_body(&batch).expect("batch parsed");
+        assert_eq!(parsed_batch.items.len(), 2);
+        assert_eq!(parsed_batch.items[0].body, "Tighten wording");
+        assert_eq!(parsed_batch.items[1].line_start, 30);
     }
 }

@@ -223,6 +223,18 @@ export interface HighlightRect {
   height: number;
 }
 
+export interface StagedAnnotation {
+  id: string;
+  path: string;
+  lineStart: number;
+  lineEnd: number;
+  quote: string;
+  prefix: string;
+  suffix: string;
+  body: string;
+  createdAt: string;
+}
+
 export interface SelectionDraft {
   lineStart: number;
   lineEnd: number;

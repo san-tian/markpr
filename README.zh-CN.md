@@ -46,9 +46,10 @@ MarkPR 为你自托管的 Gitea（或 Forgejo）仓库提供接近飞书 / Notio
   - **渲染态 Rich Diff**：基于 Rust `similar` 引擎的中英文词级语义 Diff，直观展示正文增删改。
   - **源码词级 Diff**：双行号 + 行内词级高亮，点击 `+` 原地提交 Gitea PR 行级评论。
   - **轮次增量对比（Round Diff）**：对比 `HEAD` 与上次 Review Commit（或任意提交），快速核对 Agent 最新一轮是否把批注改到位。
-- **划词批注 → 落盘 Gitea PR / Issue**：
-  - 在阅读态划选任意文本即可发布 **Gitea PR Review Comment**（当所选行不在 PR Diff 变更块内时，自动兜底为带锚点的 PR 评论）或本文档的 **`[Doc Review] <path>` 追踪 Issue**（也支持新建独立 Issue）。
-  - 评论底部自动附带不可见的 `<!-- markpr:v1 ... -->` 上下文引用锚点，即使后续改稿导致行号偏移，仍能自动模糊重定位高亮。
+- **划词悬浮批注 + 右侧暂存区 → 合并 Issue / PR**：
+  - 在阅读态划选任意文本，浮窗紧贴选区弹出并保持持久高亮，输入评论秒级加入右侧 **「暂存区」**（自动 `localStorage` 持久化，不打断长文阅读）。
+  - 在暂存区支持一键 **复制文本**（直接喂给 AI Agent）、**清空**、**创建一条合并 Gitea Issue**（自动打 `markpr` 标签），或批量提交到当前 PR。
+  - 评论内自动附带不可见的 `<!-- markpr:v1 ... -->` / `<!-- markpr:v1-batch ... -->` 上下文锚点，改稿行号偏移后仍可自动重定位高亮，且 `markpr review list` CLI 可逐条拆解读取。
 - **一等公民级 AI Agent 协作闭环**：
   - 界面一键 **复制 Agent 指令**，导出全部未解决批注（含文件路径、行号范围、选中原文与修改要求）。
   - 同二进制内置 CLI（`markpr review list` / `markpr review reply` / `markpr pr open`）并附带开箱即用的 Agent Skill（[`skills/markpr/SKILL.md`](skills/markpr/SKILL.md)）。

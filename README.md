@@ -46,9 +46,10 @@ When revising research papers, technical RFCs, or engineering plans with AI codi
   - **Rendered Diff**: Word-level CJK & Latin inline diffs rendered directly in prose (`<del>` / `<ins>`), powered by Rust's `similar` crate.
   - **Source Diff**: Line + intra-line emphasis diff with clickable `+` buttons to post Gitea PR Review Comments on any line.
   - **Round Diff**: Compare `HEAD` against the last review commit (or any prior PR commit) to verify what an AI agent changed in the latest revision round.
-- **Text-Selection Annotations → Gitea PR / Issue**:
-  - Highlight any text in the rendered view to post a **Gitea PR Review Comment** (automatically falls back to an anchored PR conversation comment if the line is outside the diff hunk) or an anchored **Gitea Issue** (`[Doc Review] <path>` or standalone Issue).
-  - Invisible `<!-- markpr:v1 ... -->` text-quote anchors keep annotations re-anchored even after lines shift.
+- **Selection Popover + Staging Area → Gitea PR / Merged Issue**:
+  - Highlight any text in the rendered document to stage comments instantaneously in the right-hand **Staging Area** (with persistent text highlighting and `localStorage` draft safety).
+  - From the Staging Area, **Copy as Text** (ready to paste directly into an AI agent), **Clear**, **Create a single Merged Gitea Issue** (labeled `markpr`), or batch-submit to the active PR.
+  - Invisible `<!-- markpr:v1 ... -->` and `<!-- markpr:v1-batch ... -->` text-quote anchors keep every comment re-anchored even after lines shift.
 - **First-Class AI Agent Loop**:
   - One-click **Copy Agent Prompt** in the UI exports all unresolved annotations with exact file paths, line ranges, and excerpts.
   - Built-in CLI subcommands (`markpr review list`, `markpr review reply`, `markpr pr open`) let agents fetch annotations and respond directly from the terminal.

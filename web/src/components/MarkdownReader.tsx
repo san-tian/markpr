@@ -1,65 +1,60 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { CircleDot, GitPullRequest, Pencil, Send, X } from 'lucide-react';
+import { MessageSquarePlus, Pencil, Plus, X } from 'lucide-react';
 import { hydrateRenderedMarkdown } from '../renderHydrate';
-import type { SelectionDraft, UnifiedAnnotation } from '../types';
+import type { SelectionDraft, StagedAnnotation, UnifiedAnnotation } from '../types';
 
 interface Props {
   html: string;
   rawContent: string;
   theme: 'light' | 'dark';
-  hasActivePr: boolean;
-  activePrNumber?: number;
   annotations: UnifiedAnnotation[];
+  stagedAnnotations: StagedAnnotation[];
   focusedLine: number | null;
   onJumpToEdit: (line: number) => void;
-  onSubmitPrAnnotation: (draft: SelectionDraft, body: string) => Promise<void>;
-  onSubmitIssueAnnotation: (
-    draft: SelectionDraft,
-    body: string,
-    standalone: boolean,
-  ) => Promise<void>;
+  onStageAnnotation: (draft: SelectionDraft, body: string) => void;
 }
 
 export const MarkdownReader: React.FC<Props> = ({
   html,
   rawContent,
   theme,
-  hasActivePr,
-  activePrNumber,
   annotations,
+  stagedAnnotations,
   focusedLine,
   onJumpToEdit,
-  onSubmitPrAnnotation,
-  onSubmitIssueAnnotation,
+  onStageAnnotation,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [selection, setSelection] = useState<SelectionDraft | null>(null);
-  const [composerTarget, setComposerTarget] = useState<'pr' | 'issue' | null>(null);
+  const [composing, setComposing] = useState(false);
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null);
   const [commentBody, setCommentBody] = useState('');
-  const [standaloneIssue, setStandaloneIssue] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
 
   // Hydrate KaTeX & Mermaid whenever HTML or theme changes
   useEffect(() => {
     void hydrateRenderedMarkdown(containerRef.current, theme);
   }, [html, theme]);
 
-  // Mark blocks that have unresolved annotations
+  // Mark blocks that have unresolved remote OR staged annotations
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const blocks = el.querySelectorAll<HTMLElement>('[data-line-start]');
-    const unresolved = annotations.filter((a) => !a.resolved && a.line_start > 0);
+    const remoteRanges = annotations
+      .filter((a) => !a.resolved && a.line_start > 0)
+      .map((a) => ({ s: a.line_start, e: a.line_end }));
+    const stagedRanges = stagedAnnotations.map((a) => ({ s: a.lineStart, e: a.lineEnd }));
+    const allRanges = [...remoteRanges, ...stagedRanges];
+
     blocks.forEach((b) => {
       const ls = Number(b.getAttribute('data-line-start') || 0);
       const le = Number(b.getAttribute('data-line-end') || ls);
-      const hit = unresolved.some((a) => a.line_start <= le && a.line_end >= ls);
+      const hit = allRanges.some((r) => r.s <= le && r.e >= ls);
       b.classList.toggle('has-annotation', hit);
     });
-  }, [annotations, html]);
+  }, [annotations, stagedAnnotations, html]);
 
   // Scroll and flash focused line when clicking an annotation card
   useEffect(() => {
@@ -93,13 +88,13 @@ export const MarkdownReader: React.FC<Props> = ({
       if (popoverRef.current?.contains(e.target as Node)) return;
       if (containerRef.current?.contains(e.target as Node)) return;
       setSelection(null);
-      setComposerTarget(null);
+      setComposing(false);
     };
     window.addEventListener('mousedown', onMouseDown);
     return () => window.removeEventListener('mousedown', onMouseDown);
   }, []);
 
-  // Compute smart viewport-aware position anchored right next to the selected text
+  // Compute smart viewport-aware position anchored tightly to the selected text
   useLayoutEffect(() => {
     if (!selection || !scrollRef.current || !popoverRef.current) {
       setPopoverPos(null);
@@ -107,8 +102,8 @@ export const MarkdownReader: React.FC<Props> = ({
     }
     const scroller = scrollRef.current;
     const popRect = popoverRef.current.getBoundingClientRect();
-    const popW = popRect.width || (composerTarget ? 370 : 230);
-    const popH = popRect.height || (composerTarget ? 210 : 42);
+    const popW = popRect.width || (composing ? 360 : 190);
+    const popH = popRect.height || (composing ? 180 : 40);
     const gap = 10;
 
     const visibleTop = scroller.scrollTop + 10;
@@ -117,15 +112,13 @@ export const MarkdownReader: React.FC<Props> = ({
     const spaceBelow = visibleBottom - selection.rect.bottom;
 
     let top: number;
-    if (composerTarget) {
-      // When typing a comment, prefer placing right below the selected text so the excerpt stays visible
+    if (composing) {
       if (spaceBelow >= popH + gap || spaceBelow >= spaceAbove) {
         top = selection.rect.bottom + gap;
       } else {
         top = selection.rect.top - popH - gap;
       }
     } else {
-      // Compact action pill: prefer directly above the selection, flip below if near top
       if (spaceAbove >= popH + gap) {
         top = selection.rect.top - popH - gap;
       } else {
@@ -141,7 +134,7 @@ export const MarkdownReader: React.FC<Props> = ({
     const left = Math.min(Math.max(idealLeft, 12), maxLeft);
 
     setPopoverPos({ top, left });
-  }, [selection, composerTarget]);
+  }, [selection, composing]);
 
   function findLineRange(node: Node | null): [number, number] {
     let cur: Node | null = node;
@@ -159,7 +152,7 @@ export const MarkdownReader: React.FC<Props> = ({
   function handleMouseUp() {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) {
-      if (!composerTarget) setSelection(null);
+      if (!composing) setSelection(null);
       return;
     }
     const text = sel.toString().trim();
@@ -201,7 +194,6 @@ export const MarkdownReader: React.FC<Props> = ({
     const lineStart = Math.min(s1, s2);
     const lineEnd = Math.max(e1, e2);
 
-    // Extract nearby context from raw source for robust re-anchoring
     let prefix = '';
     let suffix = '';
     const idx = rawContent.indexOf(text);
@@ -224,26 +216,17 @@ export const MarkdownReader: React.FC<Props> = ({
       },
       highlights,
     });
-    setComposerTarget(null);
+    setComposing(false);
     setCommentBody('');
   }
 
-  async function handleSend() {
-    if (!selection || !composerTarget || !commentBody.trim()) return;
-    setSubmitting(true);
-    try {
-      if (composerTarget === 'pr') {
-        await onSubmitPrAnnotation(selection, commentBody.trim());
-      } else {
-        await onSubmitIssueAnnotation(selection, commentBody.trim(), standaloneIssue);
-      }
-      setSelection(null);
-      setComposerTarget(null);
-      setCommentBody('');
-      window.getSelection()?.removeAllRanges();
-    } finally {
-      setSubmitting(false);
-    }
+  function handleStage() {
+    if (!selection || !commentBody.trim()) return;
+    onStageAnnotation(selection, commentBody.trim());
+    setSelection(null);
+    setComposing(false);
+    setCommentBody('');
+    window.getSelection()?.removeAllRanges();
   }
 
   return (
@@ -273,27 +256,19 @@ export const MarkdownReader: React.FC<Props> = ({
       {selection && (
         <div
           ref={popoverRef}
-          className={`selection-popover ${composerTarget ? 'is-composing' : ''}`}
+          className={`selection-popover ${composing ? 'is-composing' : ''}`}
           style={{
             top: popoverPos ? popoverPos.top : selection.rect.bottom + 10,
-            left: popoverPos ? popoverPos.left : Math.max(12, selection.rect.left - 120),
+            left: popoverPos ? popoverPos.left : Math.max(12, selection.rect.left - 100),
             visibility: popoverPos ? 'visible' : 'hidden',
           }}
         >
           <div className="selection-actions">
-            {hasActivePr && (
-              <button
-                className={`btn btn-sm ${composerTarget === 'pr' ? 'btn-primary' : ''}`}
-                onClick={() => setComposerTarget('pr')}
-              >
-                <GitPullRequest size={13} /> 批注到 PR #{activePrNumber}
-              </button>
-            )}
             <button
-              className={`btn btn-sm ${composerTarget === 'issue' ? 'btn-primary' : ''}`}
-              onClick={() => setComposerTarget('issue')}
+              className={`btn btn-sm ${composing ? 'btn-primary' : ''}`}
+              onClick={() => setComposing(true)}
             >
-              <CircleDot size={13} /> 批注到 Issue
+              <MessageSquarePlus size={13} /> 添加批注
             </button>
             <button
               className="btn btn-sm btn-ghost"
@@ -309,14 +284,14 @@ export const MarkdownReader: React.FC<Props> = ({
               className="btn btn-sm btn-ghost btn-icon"
               onClick={() => {
                 setSelection(null);
-                setComposerTarget(null);
+                setComposing(false);
               }}
             >
               <X size={13} />
             </button>
           </div>
 
-          {composerTarget && (
+          {composing && (
             <div className="selection-composer">
               <div className="selection-quote">
                 <strong>
@@ -330,42 +305,36 @@ export const MarkdownReader: React.FC<Props> = ({
                 className="textarea-input"
                 rows={3}
                 autoFocus
-                placeholder="输入评论或修改意见（Ctrl/Cmd + Enter 提交）..."
+                placeholder="输入批注内容（Ctrl/Cmd + Enter 加入右侧暂存区）..."
                 value={commentBody}
                 onChange={(e) => setCommentBody(e.target.value)}
                 onKeyDown={(e) => {
                   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                     e.preventDefault();
-                    void handleSend();
+                    handleStage();
+                  } else if (e.key === 'Escape') {
+                    setSelection(null);
+                    setComposing(false);
                   }
                 }}
               />
 
-              {composerTarget === 'issue' && (
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
-                  <input
-                    type="checkbox"
-                    checked={standaloneIssue}
-                    onChange={(e) => setStandaloneIssue(e.target.checked)}
-                  />
-                  新建独立 Issue（不勾选则汇总到本文档的 [Doc Review] Issue）
-                </label>
-              )}
-
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
                 <button
                   className="btn btn-sm"
-                  onClick={() => setComposerTarget(null)}
-                  disabled={submitting}
+                  onClick={() => {
+                    setSelection(null);
+                    setComposing(false);
+                  }}
                 >
                   取消
                 </button>
                 <button
                   className="btn btn-sm btn-primary"
-                  onClick={() => void handleSend()}
-                  disabled={submitting || !commentBody.trim()}
+                  onClick={handleStage}
+                  disabled={!commentBody.trim()}
                 >
-                  <Send size={12} /> {submitting ? '提交中...' : '落盘到 Gitea'}
+                  <Plus size={13} /> 加入暂存区
                 </button>
               </div>
             </div>

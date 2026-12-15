@@ -262,6 +262,58 @@ export const api = {
       { method: 'POST', body: JSON.stringify(payload) },
     ),
 
+  annotateIssueBatch: (
+    conn: GiteaConnection,
+    owner: string,
+    repo: string,
+    payload: {
+      path: string;
+      ref?: string;
+      title?: string;
+      summary?: string;
+      items: Array<{
+        path: string;
+        line_start: number;
+        line_end: number;
+        quote: string;
+        prefix?: string;
+        suffix?: string;
+        body: string;
+      }>;
+    },
+  ) =>
+    apiFetch<{ delivery: string; issue: GiteaIssue; count: number }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/batch`,
+      conn,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  annotatePullBatch: (
+    conn: GiteaConnection,
+    owner: string,
+    repo: string,
+    index: number,
+    payload: {
+      path: string;
+      ref?: string;
+      summary?: string;
+      items: Array<{
+        path: string;
+        line_start: number;
+        line_end: number;
+        quote: string;
+        prefix?: string;
+        suffix?: string;
+        body: string;
+      }>;
+    },
+  ) =>
+    apiFetch<{ delivery: string; count: number }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${index}/batch`,
+      conn,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
   postIssueComment: (
     conn: GiteaConnection,
     owner: string,

@@ -16,7 +16,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { api } from './api';
-import { AnnotationRail } from './components/AnnotationRail';
+import { AnnotationRail, type RailTab } from './components/AnnotationRail';
 import { CommitPrModal } from './components/CommitPrModal';
 import { ConnectModal } from './components/ConnectModal';
 import { DiffViewer } from './components/DiffViewer';
@@ -37,6 +37,7 @@ import type {
   PullDiffResponse,
   SelectionDraft,
   ServerConfig,
+  StagedAnnotation,
   TreeEntry,
   UnifiedAnnotation,
 } from './types';
@@ -49,6 +50,10 @@ const STORAGE_REPO_KEY = 'markpr:lastRepo:v1';
 
 function draftStorageKey(repoFull: string, ref: string, path: string): string {
   return `markpr:draft:${repoFull}:${ref}:${path}`;
+}
+
+function stagedStorageKey(repoFull: string, path: string): string {
+  return `markpr:staged:${repoFull}:${path}`;
 }
 
 export default function App() {
@@ -100,9 +105,11 @@ export default function App() {
   const [jumpToLine, setJumpToLine] = useState<number | null>(null);
   const [focusedLine, setFocusedLine] = useState<number | null>(null);
 
-  // Annotations
+  // Annotations & Staging Area
   const [annotations, setAnnotations] = useState<UnifiedAnnotation[]>([]);
   const [agentPrompt, setAgentPrompt] = useState<string>('');
+  const [stagedAnnotations, setStagedAnnotations] = useState<StagedAnnotation[]>([]);
+  const [railTab, setRailTab] = useState<RailTab>('staging');
 
   // Modals & toast
   const [showCommitModal, setShowCommitModal] = useState(false);
@@ -428,6 +435,116 @@ export default function App() {
     }
   };
 
+  // Persist and restore per-document staged annotations in localStorage
+  useEffect(() => {
+    if (!selectedRepo || !activeFilePath) {
+      setStagedAnnotations([]);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(stagedStorageKey(selectedRepo.full_name, activeFilePath));
+      setStagedAnnotations(raw ? (JSON.parse(raw) as StagedAnnotation[]) : []);
+    } catch {
+      setStagedAnnotations([]);
+    }
+  }, [selectedRepo, activeFilePath]);
+
+  const persistStaged = useCallback(
+    (next: StagedAnnotation[]) => {
+      setStagedAnnotations(next);
+      if (selectedRepo && activeFilePath) {
+        const key = stagedStorageKey(selectedRepo.full_name, activeFilePath);
+        if (next.length === 0) {
+          localStorage.removeItem(key);
+        } else {
+          localStorage.setItem(key, JSON.stringify(next));
+        }
+      }
+    },
+    [selectedRepo, activeFilePath],
+  );
+
+  const handleStageAnnotation = (draft: SelectionDraft, body: string) => {
+    if (!activeFilePath) return;
+    const item: StagedAnnotation = {
+      id: `stg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      path: activeFilePath,
+      lineStart: draft.lineStart,
+      lineEnd: draft.lineEnd,
+      quote: draft.quote,
+      prefix: draft.prefix,
+      suffix: draft.suffix,
+      body,
+      createdAt: new Date().toISOString(),
+    };
+    const next = [...stagedAnnotations, item].sort((a, b) => a.lineStart - b.lineStart);
+    persistStaged(next);
+    setShowRight(true);
+    setRailTab('staging');
+    notify(`已加入右侧暂存区（共 ${next.length} 条）`);
+  };
+
+  const handleCreateMergedIssue = async (title: string) => {
+    if (!selectedRepo || !activeFilePath || stagedAnnotations.length === 0) return;
+    const res = await api.annotateIssueBatch(
+      conn,
+      selectedRepo.owner.login,
+      selectedRepo.name,
+      {
+        path: activeFilePath,
+        ref: activeRef,
+        title: title || undefined,
+        items: stagedAnnotations.map((s) => ({
+          path: s.path,
+          line_start: s.lineStart,
+          line_end: s.lineEnd,
+          quote: s.quote,
+          prefix: s.prefix,
+          suffix: s.suffix,
+          body: s.body,
+        })),
+      },
+    );
+    persistStaged([]);
+    setRailTab('submitted');
+    notify(`已合并创建 Gitea Issue #${res.issue.number}（含 ${res.count} 条批注）`);
+    const issRes = await api.listIssues(conn, selectedRepo.owner.login, selectedRepo.name, 'open');
+    setIssues(issRes.issues);
+    await loadAnnotations(selectedRepo, activeFilePath, activePrDetail?.pr.number, activeRef);
+  };
+
+  const handleSubmitStagedToPr = async () => {
+    if (!selectedRepo || !activePrDetail || !activeFilePath || stagedAnnotations.length === 0) return;
+    const res = await api.annotatePullBatch(
+      conn,
+      selectedRepo.owner.login,
+      selectedRepo.name,
+      activePrDetail.pr.number,
+      {
+        path: activeFilePath,
+        ref: activePrDetail.pr.head.ref,
+        items: stagedAnnotations.map((s) => ({
+          path: s.path,
+          line_start: s.lineStart,
+          line_end: s.lineEnd,
+          quote: s.quote,
+          prefix: s.prefix,
+          suffix: s.suffix,
+          body: s.body,
+        })),
+      },
+    );
+    persistStaged([]);
+    setRailTab('submitted');
+    notify(`已批量提交 ${res.count} 条批注到 PR #${activePrDetail.pr.number}`);
+    await loadAnnotations(
+      selectedRepo,
+      activeFilePath,
+      activePrDetail.pr.number,
+      activePrDetail.pr.head.sha,
+    );
+  };
+
   const handleSubmitPrAnnotation = async (
     draft: SelectionDraft,
     body: string,
@@ -462,29 +579,6 @@ export default function App() {
       activePrDetail.pr.number,
       activePrDetail.pr.head.sha,
     );
-  };
-
-  const handleSubmitIssueAnnotation = async (
-    draft: SelectionDraft,
-    body: string,
-    standalone: boolean,
-  ) => {
-    if (!selectedRepo || !activeFilePath) return;
-    const res = await api.annotateIssue(conn, selectedRepo.owner.login, selectedRepo.name, {
-      path: activeFilePath,
-      line_start: draft.lineStart,
-      line_end: draft.lineEnd,
-      quote: draft.quote,
-      prefix: draft.prefix,
-      suffix: draft.suffix,
-      kind: 'comment',
-      body,
-      standalone_issue: standalone,
-    });
-    notify(`批注已写入 Gitea Issue #${res.issue.number}`);
-    const issRes = await api.listIssues(conn, selectedRepo.owner.login, selectedRepo.name, 'open');
-    setIssues(issRes.issues);
-    await loadAnnotations(selectedRepo, activeFilePath, activePrDetail?.pr.number, activeRef);
   };
 
   const handlePrVerdict = async (event: 'APPROVED' | 'REQUEST_CHANGES') => {
@@ -749,16 +843,14 @@ export default function App() {
                 html={fileData.rendered.html}
                 rawContent={fileData.file.content}
                 theme={theme}
-                hasActivePr={!!activePrDetail}
-                activePrNumber={activePrDetail?.pr.number}
                 annotations={annotations}
+                stagedAnnotations={stagedAnnotations}
                 focusedLine={focusedLine}
                 onJumpToEdit={(line) => {
                   setJumpToLine(line);
                   setMode('edit');
                 }}
-                onSubmitPrAnnotation={handleSubmitPrAnnotation}
-                onSubmitIssueAnnotation={handleSubmitIssueAnnotation}
+                onStageAnnotation={handleStageAnnotation}
               />
             ) : (
               <div className="doc-scroll">
@@ -814,12 +906,33 @@ export default function App() {
                 }
               }}
               onAnnotatePr={handleSubmitPrAnnotation}
+              onStageAnnotation={handleStageAnnotation}
             />
           )}
         </main>
 
         {showRight && (
           <AnnotationRail
+            activeTab={railTab}
+            onTabChange={setRailTab}
+            repoFullName={selectedRepo?.full_name ?? ''}
+            filePath={activeFilePath}
+            activePrNumber={activePrDetail?.pr.number}
+            stagedAnnotations={stagedAnnotations}
+            onUpdateStaged={(id, nextBody) => {
+              persistStaged(
+                stagedAnnotations.map((s) => (s.id === id ? { ...s, body: nextBody } : s)),
+              );
+            }}
+            onRemoveStaged={(id) => {
+              persistStaged(stagedAnnotations.filter((s) => s.id !== id));
+            }}
+            onClearStaged={() => {
+              persistStaged([]);
+              notify('已清空暂存区');
+            }}
+            onCreateMergedIssue={handleCreateMergedIssue}
+            onSubmitStagedToPr={activePrDetail ? handleSubmitStagedToPr : undefined}
             annotations={annotations}
             agentPrompt={agentPrompt}
             toc={fileData?.rendered?.toc ?? []}
@@ -869,7 +982,7 @@ export default function App() {
                 activeRef,
               );
             }}
-            onCopyPrompt={() => notify('已复制结构化批注指令，可直接粘贴给 Agent 执行修改')}
+            onNotify={notify}
           />
         )}
       </div>

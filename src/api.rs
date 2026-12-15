@@ -9,7 +9,10 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::anchor::{encode_annotated_body, parse_annotated_body, reanchor_lines, AnnotationAnchor};
+use crate::anchor::{
+    encode_annotated_body, encode_batch_body, parse_annotated_body, parse_batch_body,
+    reanchor_lines, AnnotationAnchor, BatchAnnotationItem,
+};
 use crate::assets::serve_static;
 use crate::config::AppConfig;
 use crate::diff::{compute_diff, compute_diff_with_base, DiffResult};
@@ -50,6 +53,10 @@ pub fn build_router(config: AppConfig) -> Router {
             post(annotate_pull),
         )
         .route(
+            "/repos/{owner}/{repo}/pulls/{index}/batch",
+            post(annotate_pull_batch),
+        )
+        .route(
             "/repos/{owner}/{repo}/pulls/{index}/review",
             post(submit_review),
         )
@@ -61,6 +68,10 @@ pub fn build_router(config: AppConfig) -> Router {
         .route(
             "/repos/{owner}/{repo}/issues/annotate",
             post(annotate_issue),
+        )
+        .route(
+            "/repos/{owner}/{repo}/issues/batch",
+            post(annotate_issue_batch),
         )
         .route(
             "/repos/{owner}/{repo}/issues/{index}/comments",
@@ -884,6 +895,89 @@ async fn annotate_issue(
     })))
 }
 
+#[derive(Deserialize)]
+struct BatchAnnotateIssueReq {
+    path: String,
+    #[serde(rename = "ref")]
+    git_ref: Option<String>,
+    title: Option<String>,
+    summary: Option<String>,
+    items: Vec<BatchAnnotationItem>,
+}
+
+async fn annotate_issue_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo)): Path<(String, String)>,
+    Json(req): Json<BatchAnnotateIssueReq>,
+) -> Result<Json<Value>> {
+    let client = client_from_headers(&state, &headers)?;
+    if req.items.is_empty() {
+        return Err(AppError::BadRequest("No staged comments to submit".into()));
+    }
+    let body = encode_batch_body(
+        &req.path,
+        req.git_ref.as_deref(),
+        req.summary.as_deref(),
+        &req.items,
+    );
+    let title = req
+        .title
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "[Doc Review] {} ({} comments)",
+                req.path,
+                req.items.len()
+            )
+        });
+    let label_id = client.ensure_markpr_label(&owner, &repo).await;
+    let labels = label_id.into_iter().collect::<Vec<_>>();
+    let issue = client
+        .create_issue(&owner, &repo, &title, &body, labels)
+        .await?;
+    Ok(Json(json!({
+        "delivery": "merged_issue",
+        "issue": issue,
+        "count": req.items.len(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct BatchAnnotatePullReq {
+    path: String,
+    #[serde(rename = "ref")]
+    git_ref: Option<String>,
+    summary: Option<String>,
+    items: Vec<BatchAnnotationItem>,
+}
+
+async fn annotate_pull_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo, index)): Path<(String, String, u64)>,
+    Json(req): Json<BatchAnnotatePullReq>,
+) -> Result<Json<Value>> {
+    let client = client_from_headers(&state, &headers)?;
+    if req.items.is_empty() {
+        return Err(AppError::BadRequest("No staged comments to submit".into()));
+    }
+    let body = encode_batch_body(
+        &req.path,
+        req.git_ref.as_deref(),
+        req.summary.as_deref(),
+        &req.items,
+    );
+    let comment = client
+        .create_issue_comment(&owner, &repo, index, &body)
+        .await?;
+    Ok(Json(json!({
+        "delivery": "pr_batch_comment",
+        "comment": comment,
+        "count": req.items.len(),
+    })))
+}
+
 async fn list_issue_comments(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1024,6 +1118,44 @@ pub async fn collect_annotations(
         }
 
         for c in conv_comments {
+            if let Some(batch) = parse_batch_body(&c.body) {
+                for (bidx, bi) in batch.items.into_iter().enumerate() {
+                    if let Some(pf) = path_filter {
+                        if bi.path != pf {
+                            continue;
+                        }
+                    }
+                    let temp_anchor = AnnotationAnchor {
+                        path: bi.path.clone(),
+                        line_start: bi.line_start,
+                        line_end: bi.line_end,
+                        quote: bi.quote.clone(),
+                        prefix: bi.prefix.clone(),
+                        suffix: bi.suffix.clone(),
+                        kind: "comment".into(),
+                    };
+                    let (ls, le) = file_content
+                        .map(|fc| reanchor_lines(fc, &temp_anchor))
+                        .unwrap_or((bi.line_start, bi.line_end));
+                    items.push(UnifiedAnnotation {
+                        id: format!("pr-batch-{}-{bidx}", c.id),
+                        source: "pr_comment".into(),
+                        issue_or_pr: pr_num,
+                        path: bi.path,
+                        line_start: ls,
+                        line_end: le,
+                        quote: bi.quote,
+                        kind: "comment".into(),
+                        body: bi.body,
+                        author: c.user.login.clone(),
+                        avatar_url: c.user.avatar_url.clone(),
+                        created_at: c.created_at.clone(),
+                        resolved: false,
+                        html_url: c.html_url.clone().unwrap_or_default(),
+                    });
+                }
+                continue;
+            }
             let parsed = parse_annotated_body(&c.body);
             if let Some(ref a) = parsed.anchor {
                 if let Some(pf) = path_filter {
@@ -1073,9 +1205,52 @@ pub async fn collect_annotations(
         }
     }
 
-    // Also pull doc-linked issues & their anchored comments
+    // Also pull doc-linked issues & their anchored comments (single and merged batch issues)
     if let Ok(open_issues) = client.list_issues(owner, repo, "open").await {
         for issue in open_issues {
+            if let Some(batch) = parse_batch_body(&issue.body) {
+                let mut matched_any = false;
+                for (bidx, bi) in batch.items.into_iter().enumerate() {
+                    if let Some(pf) = path_filter {
+                        if bi.path != pf {
+                            continue;
+                        }
+                    }
+                    matched_any = true;
+                    let temp_anchor = AnnotationAnchor {
+                        path: bi.path.clone(),
+                        line_start: bi.line_start,
+                        line_end: bi.line_end,
+                        quote: bi.quote.clone(),
+                        prefix: bi.prefix.clone(),
+                        suffix: bi.suffix.clone(),
+                        kind: "comment".into(),
+                    };
+                    let (ls, le) = file_content
+                        .map(|fc| reanchor_lines(fc, &temp_anchor))
+                        .unwrap_or((bi.line_start, bi.line_end));
+                    items.push(UnifiedAnnotation {
+                        id: format!("issue-batch-{}-{bidx}", issue.number),
+                        source: "issue".into(),
+                        issue_or_pr: issue.number,
+                        path: bi.path,
+                        line_start: ls,
+                        line_end: le,
+                        quote: bi.quote,
+                        kind: "comment".into(),
+                        body: bi.body,
+                        author: issue.user.login.clone(),
+                        avatar_url: issue.user.avatar_url.clone(),
+                        created_at: issue.created_at.clone(),
+                        resolved: issue.state == "closed",
+                        html_url: issue.html_url.clone(),
+                    });
+                }
+                if matched_any {
+                    continue;
+                }
+            }
+
             let is_doc_tracking = path_filter
                 .map(|pf| issue.title == format!("[Doc Review] {pf}"))
                 .unwrap_or_else(|| issue.title.starts_with("[Doc Review] "));
