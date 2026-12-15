@@ -96,6 +96,30 @@ markpr review reply --repo owner/docs --issue 12 --body "Addressed all 3 annotat
 markpr pr open --repo owner/docs --head agent/revise-intro --base main --title "docs: tighten intro"
 ```
 
+## AI Agent Skill (`skills/markpr`)
+
+This repository ships a ready-to-use Agent Skill at [`skills/markpr/SKILL.md`](skills/markpr/SKILL.md) (with a safe credential wrapper at [`skills/markpr/scripts/markpr-env.sh`](skills/markpr/scripts/markpr-env.sh)) compatible with **Antigravity**, **Codex**, **Claude Code**, and **OpenCode**.
+
+Install globally via symlink:
+
+```bash
+# Antigravity
+ln -sfn "$(pwd)/skills/markpr" ~/.gemini/config/skills/markpr
+
+# Codex
+ln -sfn "$(pwd)/skills/markpr" ~/.codex/skills/markpr
+```
+
+Then save your Gitea credentials once in `~/.credentials/gitea/markpr.env` (or `~/.config/markpr/env`) with `chmod 600`:
+
+```dotenv
+GITEA_URL=https://git.example.com
+MARKPR_URL=https://markpr.example.com
+GITEA_TOKEN=<personal-access-token>
+```
+
+Once installed, agents can automatically publish document drafts as Gitea PRs, pull all unresolved MarkPR annotations, apply surgical semantic-line-break edits for clean Round Diffs, and reply back to Gitea threads.
+
 ## Tip: Semantic Line Breaks for Clean Diffs
 
 In Markdown and LaTeX, putting **one sentence per line** keeps rendered paragraphs identical while making Git diffs and inline annotations dramatically cleaner.
