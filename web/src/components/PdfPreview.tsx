@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import type { GiteaConnection } from '../types';
+import type { GiteaConnection, PdfHighlightRect, StagedAnnotation } from '../types';
+import { findTextLayerFallbackRects, parseQuotePage } from '../utils/highlights';
 
 let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
 
@@ -23,6 +24,7 @@ interface PdfPageProps {
   scale: number;
   dpr: number;
   defaultSize: { width: number; height: number };
+  stagedAnnotations?: StagedAnnotation[];
 }
 
 const MAX_CANVAS_DIM = 4096;
@@ -34,11 +36,13 @@ const PdfPageView: React.FC<PdfPageProps> = ({
   scale,
   dpr,
   defaultSize,
+  stagedAnnotations,
 }) => {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
   const [isNearViewport, setIsNearViewport] = useState(pageNumber <= 3);
+  const [textLayerNonce, setTextLayerNonce] = useState(0);
   const [dims, setDims] = useState<{ width: number; height: number }>({
     width: Math.max(1, Math.round(defaultSize.width * scale)),
     height: Math.max(1, Math.round(defaultSize.height * scale)),
@@ -144,6 +148,7 @@ const PdfPageView: React.FC<PdfPageProps> = ({
           });
           textLayerInstance = tl;
           await tl.render();
+          if (!cancelled) setTextLayerNonce((n) => n + 1);
         }
       } catch {
         // Ignore cancellation errors on fast zoom/doc switch
@@ -172,6 +177,34 @@ const PdfPageView: React.FC<PdfPageProps> = ({
     };
   }, [doc, pageNumber, scale, dpr, isNearViewport]);
 
+  const pageHighlights = useMemo(() => {
+    if (!stagedAnnotations || stagedAnnotations.length === 0) return [];
+    const results: Array<{ id: string; rect: PdfHighlightRect }> = [];
+    const textHost = textLayerRef.current;
+    const wrapEl = wrapRef.current;
+    const wrapRect =
+      textLayerNonce > 0 && textHost && wrapEl ? wrapEl.getBoundingClientRect() : null;
+
+    for (const item of stagedAnnotations) {
+      if (item.pdfHighlights && item.pdfHighlights.length > 0) {
+        for (const r of item.pdfHighlights) {
+          if (r.page === pageNumber) {
+            results.push({ id: item.id, rect: r });
+          }
+        }
+      } else if (textHost && wrapRect && wrapRect.width > 0) {
+        const quotedPage = parseQuotePage(item.quote);
+        if (quotedPage === null || quotedPage === pageNumber) {
+          const fallback = findTextLayerFallbackRects(textHost, wrapRect, pageNumber, item.quote);
+          for (const r of fallback) {
+            results.push({ id: item.id, rect: r });
+          }
+        }
+      }
+    }
+    return results;
+  }, [stagedAnnotations, pageNumber, textLayerNonce]);
+
   return (
     <div className="pdf-page-block" data-pdf-page={pageNumber}>
       <div className="pdf-page-label">
@@ -187,6 +220,23 @@ const PdfPageView: React.FC<PdfPageProps> = ({
           className="pdf-page-canvas"
           style={{ width: dims.width, height: dims.height }}
         />
+        {pageHighlights.length > 0 && (
+          <div className="pdf-staged-layer" aria-hidden="true">
+            {pageHighlights.map((h, idx) => (
+              <div
+                key={`${h.id}-${idx}`}
+                className="pdf-staged-rect"
+                data-staged-id={h.id}
+                style={{
+                  left: `${h.rect.left * 100}%`,
+                  top: `${h.rect.top * 100}%`,
+                  width: `${h.rect.width * 100}%`,
+                  height: `${h.rect.height * 100}%`,
+                }}
+              />
+            ))}
+          </div>
+        )}
         <div ref={textLayerRef} className="textLayer" />
       </div>
     </div>
@@ -197,6 +247,7 @@ interface Props {
   pdfUrl: string | null;
   conn: GiteaConnection;
   zoom: number | 'fit';
+  stagedAnnotations?: StagedAnnotation[];
   jumpToPage?: number | null;
   jumpToHeading?: { text: string; nonce: number } | null;
   onNumPages?: (n: number) => void;
@@ -210,6 +261,7 @@ export const PdfPreview: React.FC<Props> = ({
   pdfUrl,
   conn,
   zoom,
+  stagedAnnotations,
   jumpToPage,
   jumpToHeading,
   onNumPages,
@@ -428,6 +480,7 @@ export const PdfPreview: React.FC<Props> = ({
             scale={effectiveScale}
             dpr={dpr}
             defaultSize={baseSize}
+            stagedAnnotations={stagedAnnotations}
           />
         ))}
     </div>

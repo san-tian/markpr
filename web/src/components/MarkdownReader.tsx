@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MessageSquarePlus, Pencil, Plus, X } from 'lucide-react';
 import { hydrateRenderedMarkdown } from '../renderHydrate';
 import type { SelectionDraft, StagedAnnotation, UnifiedAnnotation } from '../types';
+import { applyInlineStagedMarks, clearInlineStagedMarks } from '../utils/highlights';
 import { isEnterSubmit } from '../utils/keyboard';
 
 interface Props {
@@ -33,12 +34,20 @@ export const MarkdownReader: React.FC<Props> = ({
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null);
   const [commentBody, setCommentBody] = useState('');
 
+  const [hydratedNonce, setHydratedNonce] = useState(0);
+
   // Hydrate KaTeX & Mermaid whenever HTML or theme changes
   useEffect(() => {
-    void hydrateRenderedMarkdown(containerRef.current, theme);
+    let cancelled = false;
+    void hydrateRenderedMarkdown(containerRef.current, theme).then(() => {
+      if (!cancelled) setHydratedNonce((n) => n + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [html, theme]);
 
-  // Mark blocks that have unresolved remote OR staged annotations
+  // Mark blocks and inline quoted passages for unresolved remote & staged annotations
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -47,15 +56,21 @@ export const MarkdownReader: React.FC<Props> = ({
       .filter((a) => !a.resolved && a.line_start > 0)
       .map((a) => ({ s: a.line_start, e: a.line_end }));
     const stagedRanges = stagedAnnotations.map((a) => ({ s: a.lineStart, e: a.lineEnd }));
-    const allRanges = [...remoteRanges, ...stagedRanges];
 
     blocks.forEach((b) => {
       const ls = Number(b.getAttribute('data-line-start') || 0);
       const le = Number(b.getAttribute('data-line-end') || ls);
-      const hit = allRanges.some((r) => r.s <= le && r.e >= ls);
-      b.classList.toggle('has-annotation', hit);
+      const hitRemote = remoteRanges.some((r) => r.s <= le && r.e >= ls);
+      const hitStaged = stagedRanges.some((r) => r.s <= le && r.e >= ls);
+      b.classList.toggle('has-annotation', hitRemote);
+      b.classList.toggle('has-staged-annotation', hitStaged);
     });
-  }, [annotations, stagedAnnotations, html]);
+
+    applyInlineStagedMarks(el, stagedAnnotations);
+    return () => {
+      clearInlineStagedMarks(el);
+    };
+  }, [annotations, stagedAnnotations, html, hydratedNonce]);
 
   // Scroll and flash focused line when clicking an annotation card
   useEffect(() => {

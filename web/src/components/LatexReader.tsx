@@ -19,10 +19,12 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { api } from '../api';
+import { mergeNormalizedPdfRects, parseQuotePage } from '../utils/highlights';
 import { isEnterSubmit } from '../utils/keyboard';
 import type {
   GiteaConnection,
   LatexCompileResult,
+  PdfHighlightRect,
   SelectionDraft,
   StagedAnnotation,
   UnifiedAnnotation,
@@ -152,7 +154,7 @@ export const LatexReader: React.FC<Props> = ({
 
   const lines = useMemo(() => rawContent.split('\n'), [rawContent]);
 
-  const annotatedLines = useMemo(() => {
+  const remoteAnnotatedLines = useMemo(() => {
     const set = new Set<number>();
     for (const a of annotations) {
       if (!a.resolved && a.line_start > 0) {
@@ -161,13 +163,18 @@ export const LatexReader: React.FC<Props> = ({
         }
       }
     }
+    return set;
+  }, [annotations]);
+
+  const stagedAnnotatedLines = useMemo(() => {
+    const set = new Set<number>();
     for (const s of stagedAnnotations) {
       for (let l = s.lineStart; l <= Math.max(s.lineStart, s.lineEnd); l += 1) {
         set.add(l);
       }
     }
     return set;
-  }, [annotations, stagedAnnotations]);
+  }, [stagedAnnotations]);
 
   const runCompile = useCallback(async () => {
     if (!latexAvailable) return;
@@ -204,19 +211,54 @@ export const LatexReader: React.FC<Props> = ({
     }
   }, [runCompile, latexAvailable]);
 
-  // Scroll source line into view when focusedLine changes
+  // Scroll source line (and matching PDF page/highlight) into view when focusedLine changes
   useEffect(() => {
-    if (!focusedLine || !sourceScrollRef.current) return;
-    const row = sourceScrollRef.current.querySelector<HTMLElement>(
-      `[data-tex-line="${focusedLine}"]`,
-    );
-    if (row) {
-      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      row.classList.add('flash-highlight');
-      const timer = window.setTimeout(() => row.classList.remove('flash-highlight'), 1800);
-      return () => window.clearTimeout(timer);
+    if (!focusedLine) return;
+    let timer: number | undefined;
+
+    if (sourceScrollRef.current) {
+      const row = sourceScrollRef.current.querySelector<HTMLElement>(
+        `[data-tex-line="${focusedLine}"]`,
+      );
+      if (row) {
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        row.classList.add('flash-highlight');
+        timer = window.setTimeout(() => row.classList.remove('flash-highlight'), 1800);
+      }
     }
-  }, [focusedLine, viewMode]);
+
+    if (pdfHostRef.current && viewMode !== 'source') {
+      const matched = stagedAnnotations.find(
+        (s) => focusedLine >= s.lineStart && focusedLine <= Math.max(s.lineStart, s.lineEnd),
+      );
+      if (matched) {
+        const targetRect = pdfHostRef.current.querySelector<HTMLElement>(
+          `.pdf-staged-rect[data-staged-id="${matched.id}"]`,
+        );
+        if (targetRect) {
+          targetRect.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+          targetRect.classList.add('is-flashing');
+          const t2 = window.setTimeout(() => targetRect.classList.remove('is-flashing'), 1800);
+          return () => {
+            if (timer) window.clearTimeout(timer);
+            window.clearTimeout(t2);
+          };
+        }
+        const targetPage =
+          matched.pdfHighlights?.[0]?.page ?? parseQuotePage(matched.quote);
+        if (targetPage) {
+          const pageEl = pdfHostRef.current.querySelector<HTMLElement>(
+            `[data-pdf-page="${targetPage}"]`,
+          );
+          pageEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
+    }
+
+    return () => {
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [focusedLine, viewMode, stagedAnnotations]);
 
   // Close floating popover on outside click
   useEffect(() => {
@@ -398,6 +440,44 @@ export const LatexReader: React.FC<Props> = ({
       height: r.height,
     }));
 
+    // Compute scale-independent normalized [0..1] page rects so staged highlights stay crisp at any zoom
+    const pageWraps = Array.from(
+      pdfHostRef.current.querySelectorAll<HTMLElement>('[data-pdf-page]'),
+    )
+      .map((block) => {
+        const wrap = block.querySelector<HTMLElement>('.pdf-page-canvas-wrap');
+        const page = Number(block.getAttribute('data-pdf-page') || 0);
+        return wrap && page > 0 ? { page, rect: wrap.getBoundingClientRect() } : null;
+      })
+      .filter(
+        (x): x is { page: number; rect: DOMRect } =>
+          x !== null && x.rect.width > 0 && x.rect.height > 0,
+      );
+
+    const rawPdfRects: PdfHighlightRect[] = [];
+    for (const r of clientRects) {
+      const cy = (r.top + r.bottom) / 2;
+      const cx = (r.left + r.right) / 2;
+      const pw =
+        pageWraps.find(
+          (p) =>
+            cy >= p.rect.top - 4 &&
+            cy <= p.rect.bottom + 4 &&
+            cx >= p.rect.left - 4 &&
+            cx <= p.rect.right + 4,
+        ) ?? pageWraps.find((p) => p.page === pageNum);
+      if (pw) {
+        rawPdfRects.push({
+          page: pw.page,
+          left: Math.max(0, (r.left - pw.rect.left) / pw.rect.width),
+          top: Math.max(0, (r.top - pw.rect.top) / pw.rect.height),
+          width: Math.min(1, r.width / pw.rect.width),
+          height: Math.min(1, r.height / pw.rect.height),
+        });
+      }
+    }
+    const pdfHighlights = mergeNormalizedPdfRects(rawPdfRects);
+
     const minTop = Math.min(...highlights.map((r) => r.top));
     const maxBottom = Math.max(...highlights.map((r) => r.top + r.height));
     const minLeft = Math.min(...highlights.map((r) => r.left));
@@ -415,6 +495,7 @@ export const LatexReader: React.FC<Props> = ({
       page: pageNum,
       fromSource: false,
       highlights,
+      pdfHighlights,
       rect: {
         top: minTop,
         bottom: maxBottom,
@@ -536,7 +617,7 @@ export const LatexReader: React.FC<Props> = ({
             {selection.highlights.map((h, i) => (
               <div
                 key={i}
-                className="selection-highlight-box"
+                className="selection-highlight-rect"
                 style={{ top: h.top, left: h.left, width: h.width, height: h.height }}
               />
             ))}
@@ -876,12 +957,13 @@ export const LatexReader: React.FC<Props> = ({
             <div className="latex-source-paper">
               {lines.map((lineText, idx) => {
                 const ln = idx + 1;
-                const hasAnn = annotatedLines.has(ln);
+                const hasRemote = remoteAnnotatedLines.has(ln);
+                const hasStaged = stagedAnnotatedLines.has(ln);
                 return (
                   <div
                     key={ln}
                     data-tex-line={ln}
-                    className={`latex-source-line ${hasAnn ? 'has-annotation' : ''}`}
+                    className={`latex-source-line ${hasRemote ? 'has-annotation' : ''} ${hasStaged ? 'has-staged-annotation' : ''}`}
                   >
                     <span
                       className="latex-source-ln"
@@ -924,6 +1006,7 @@ export const LatexReader: React.FC<Props> = ({
                 pdfUrl={compileResult.pdf_url}
                 conn={conn}
                 zoom={zoom}
+                stagedAnnotations={stagedAnnotations}
                 jumpToHeading={focusedHeading}
                 onNumPages={setNumPages}
                 onCurrentPageChange={setCurrentPage}

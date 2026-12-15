@@ -699,10 +699,44 @@ a:hover {
   border-radius: 2px;
 }
 
+.prose [data-line-start].has-staged-annotation {
+  position: relative;
+  box-shadow: -4px 0 0 0 #d97706;
+  padding-left: 12px;
+  margin-left: -12px;
+  background: rgba(250, 204, 21, 0.06);
+  border-radius: 3px;
+}
+
+[data-theme='dark'] .prose [data-line-start].has-staged-annotation {
+  box-shadow: -4px 0 0 0 #f59e0b;
+  background: rgba(250, 204, 21, 0.07);
+}
+
+.prose mark.staged-inline-mark {
+  background: rgba(250, 204, 21, 0.28);
+  color: inherit;
+  border-bottom: 1.5px solid rgba(217, 119, 6, 0.62);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+[data-theme='dark'] .prose mark.staged-inline-mark {
+  background: rgba(250, 204, 21, 0.22);
+  border-bottom-color: rgba(251, 191, 36, 0.7);
+}
+
 .prose [data-line-start].flash-highlight {
   background: var(--accent-soft);
   border-radius: 6px;
   transition: background 0.3s ease;
+}
+
+.selection-highlight-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
 }
 
 /* Persistent soft highlight over selected passage while composing */
@@ -1412,6 +1446,16 @@ a:hover {
   border-left: 3px solid var(--accent);
 }
 
+.latex-source-line.has-staged-annotation {
+  background: rgba(250, 204, 21, 0.14);
+  border-left: 3px solid #d97706;
+}
+
+[data-theme='dark'] .latex-source-line.has-staged-annotation {
+  background: rgba(250, 204, 21, 0.14);
+  border-left-color: #f59e0b;
+}
+
 .latex-source-ln {
   flex-shrink: 0;
   width: 52px;
@@ -1489,6 +1533,27 @@ a:hover {
 
 .pdf-page-canvas {
   display: block;
+}
+
+.pdf-staged-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.pdf-staged-rect {
+  position: absolute;
+  background: rgba(250, 204, 21, 0.30);
+  border-bottom: 1.5px solid rgba(217, 119, 6, 0.65);
+  border-radius: 2px;
+  mix-blend-mode: multiply;
+  transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+
+.pdf-staged-rect.is-flashing {
+  background: rgba(250, 204, 21, 0.52);
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.55);
 }
 
 .pdf-status-card {

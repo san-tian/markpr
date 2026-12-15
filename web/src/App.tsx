@@ -508,6 +508,7 @@ export default function App() {
       suffix: draft.suffix,
       body,
       createdAt: new Date().toISOString(),
+      pdfHighlights: draft.pdfHighlights,
     };
     const next = [...stagedAnnotations, item].sort((a, b) => a.lineStart - b.lineStart);
     persistStaged(next);

@@ -248,6 +248,14 @@ export interface HighlightRect {
   height: number;
 }
 
+export interface PdfHighlightRect {
+  page: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export interface StagedAnnotation {
   id: string;
   path: string;
@@ -258,6 +266,7 @@ export interface StagedAnnotation {
   suffix: string;
   body: string;
   createdAt: string;
+  pdfHighlights?: PdfHighlightRect[];
 }
 
 export interface SelectionDraft {
@@ -268,5 +277,6 @@ export interface SelectionDraft {
   suffix: string;
   rect: { top: number; bottom: number; left: number; width: number };
   highlights?: HighlightRect[];
+  pdfHighlights?: PdfHighlightRect[];
   onOldLine?: boolean;
 }
