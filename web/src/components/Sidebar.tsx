@@ -201,7 +201,7 @@ export const Sidebar: React.FC<Props> = ({
             {repos.length === 0 && <option value="">暂无仓库</option>}
             {repos.map((r) => (
               <option key={r.id} value={r.full_name}>
-                {r.full_name} {r.private ? '🔒' : ''}
+                {r.full_name}{r.private ? ' [private]' : ''}
               </option>
             ))}
           </select>
@@ -371,7 +371,7 @@ export const Sidebar: React.FC<Props> = ({
                 <div className="list-card-meta">
                   <span>{pr.head.ref} → {pr.base.ref}</span>
                   <span>@{pr.user.login}</span>
-                  {pr.comments > 0 && <span>💬 {pr.comments}</span>}
+                  {pr.comments > 0 && <span>{pr.comments} comments</span>}
                 </div>
               </button>
             ))
@@ -400,7 +400,7 @@ export const Sidebar: React.FC<Props> = ({
                 </div>
                 <div className="list-card-meta">
                   <span>@{issue.user.login}</span>
-                  <span>💬 {issue.comments}</span>
+                  <span>{issue.comments} comments</span>
                   {issue.labels.map((l) => (
                     <span key={l.id} className="pill pill-accent">
                       {l.name}

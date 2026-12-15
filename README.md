@@ -4,6 +4,27 @@
 
 MarkPR gives your self-hosted Gitea (or Forgejo) repositories a fast, editorial-grade reading, editing, rich-diffing, and inline-annotation experience — while keeping **Gitea as the single source of truth** (zero separate database!). Every edit lands cleanly as a Gitea Commit/PR, and every highlight annotation lands natively in Gitea PR Review Comments or tracking Issues.
 
+![MarkPR Reader & Inline Highlight Annotations](docs/screenshots/reader-annotations.png)
+
+---
+
+## Screenshots
+
+### PR Review — Rendered Rich Diff & Round Diff
+Word-level prose diffs (`<del>` / `<ins>`) alongside rendered KaTeX equations, Round Diff commit-baseline selection, Gitea PR annotations, one-click **Copy Agent Prompt**, and direct Approve / Request Changes / Merge controls.
+
+![MarkPR Rendered Rich Diff & PR Review](docs/screenshots/rich-diff-pr.png)
+
+### Source Word-Level Diff & Line-Level PR Comments
+Switch between Rendered Diff and Source Diff at any time, hover any line to click `+`, and post anchored Gitea PR Review Comments inline.
+
+![MarkPR Source Word-Level Diff](docs/screenshots/source-diff-pr.png)
+
+### CodeMirror 6 Raw-Preserving Split Editor (Dark Theme)
+Edits raw Markdown without reformatting untouched lines (keeping PR diffs clean), paired with live Rust-rendered split preview, browser draft auto-save, and one-click commit to PR.
+
+![MarkPR CodeMirror 6 Split Editor in Dark Mode](docs/screenshots/editor-split-dark.png)
+
 ---
 
 ## Why MarkPR?

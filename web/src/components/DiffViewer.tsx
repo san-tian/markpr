@@ -122,7 +122,7 @@ export const DiffViewer: React.FC<Props> = ({
                 <option value="">全部改动 (PR Base ← HEAD)</option>
                 {lastReviewedCommit && (
                   <option value={lastReviewedCommit}>
-                    🎯 本轮增量 (上次 Review {lastReviewedCommit.slice(0, 7)} ← HEAD)
+                    本轮增量 (上次 Review {lastReviewedCommit.slice(0, 7)} ← HEAD)
                   </option>
                 )}
                 {prCommits.slice(0, -1).map((c, idx) => (
