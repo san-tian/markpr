@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Check,
@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { StagedAnnotation, UnifiedAnnotation } from '../types';
+import { copyTextToClipboard } from '../utils/clipboard';
 
 export type RailTab = 'staging' | 'submitted';
 
@@ -37,7 +38,7 @@ interface Props {
   onFocusLine: (line: number) => void;
   onReplyThread: (issueOrPr: number, body: string) => Promise<void>;
   onCloseIssue: (issueNumber: number) => Promise<void>;
-  onNotify: (msg: string) => void;
+  onNotify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
 export function formatStagedAsText(
@@ -52,10 +53,12 @@ export function formatStagedAsText(
       item.lineEnd > item.lineStart
         ? `${item.path}:L${item.lineStart}-L${item.lineEnd}`
         : `${item.path}:L${item.lineStart}`;
-    const excerpt = item.quote.trim()
-      ? `   - Quote: \`${item.quote.replace(/\s+/g, ' ').trim()}\`\n`
+    const rawQuote = (item.quote ?? '').trim();
+    const excerpt = rawQuote
+      ? `   - Quote: \`${rawQuote.replace(/\s+/g, ' ')}\`\n`
       : '';
-    return `${idx + 1}. **[${loc}]**\n${excerpt}   - Comment: ${item.body.replace(/\n/g, '\n     ')}`;
+    const bodyText = (item.body ?? '').replace(/\n/g, '\n     ');
+    return `${idx + 1}. **[${loc}]**\n${excerpt}   - Comment: ${bodyText}`;
   });
   return `${header}${lines.join('\n\n')}`;
 }
@@ -85,6 +88,10 @@ export const AnnotationRail: React.FC<Props> = ({
   const [sending, setSending] = useState(false);
   const [copiedStaged, setCopiedStaged] = useState(false);
   const [copiedRemote, setCopiedRemote] = useState(false);
+  const [manualCopyText, setManualCopyText] = useState<string | null>(null);
+  const copiedStagedTimerRef = useRef<number | null>(null);
+  const copiedRemoteTimerRef = useRef<number | null>(null);
+  const manualTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Staging actions state
   const [showIssueForm, setShowIssueForm] = useState(false);
@@ -101,19 +108,36 @@ export const AnnotationRail: React.FC<Props> = ({
     }
   }, [filePath, stagedAnnotations.length]);
 
+  useEffect(() => {
+    if (manualCopyText && manualTextareaRef.current) {
+      manualTextareaRef.current.focus();
+      manualTextareaRef.current.select();
+    }
+  }, [manualCopyText]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedStagedTimerRef.current) window.clearTimeout(copiedStagedTimerRef.current);
+      if (copiedRemoteTimerRef.current) window.clearTimeout(copiedRemoteTimerRef.current);
+    };
+  }, []);
+
   const unresolvedCount = annotations.filter((a) => !a.resolved).length;
   const visibleRemote = showResolved ? annotations : annotations.filter((a) => !a.resolved);
 
   async function handleCopyStaged() {
     if (stagedAnnotations.length === 0) return;
     const text = formatStagedAsText(repoFullName, filePath, stagedAnnotations);
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setManualCopyText(null);
       setCopiedStaged(true);
-      onNotify(`已复制 ${stagedAnnotations.length} 条暂存批注为文本`);
-      window.setTimeout(() => setCopiedStaged(false), 1800);
-    } catch {
-      onNotify('复制失败，请检查浏览器剪贴板权限');
+      onNotify(`已复制 ${stagedAnnotations.length} 条暂存批注到剪贴板`, 'success');
+      if (copiedStagedTimerRef.current) window.clearTimeout(copiedStagedTimerRef.current);
+      copiedStagedTimerRef.current = window.setTimeout(() => setCopiedStaged(false), 2200);
+    } else {
+      setManualCopyText(text);
+      onNotify('浏览器限制自动写入剪贴板，已选中下方文本，请按 ⌘C / Ctrl+C 复制', 'error');
     }
   }
 
@@ -139,13 +163,17 @@ export const AnnotationRail: React.FC<Props> = ({
   }
 
   async function handleCopyRemote() {
-    try {
-      await navigator.clipboard.writeText(agentPrompt);
+    if (!agentPrompt) return;
+    const ok = await copyTextToClipboard(agentPrompt);
+    if (ok) {
+      setManualCopyText(null);
       setCopiedRemote(true);
-      onNotify('已复制 Gitea 未解决批注为 Agent 指令');
-      window.setTimeout(() => setCopiedRemote(false), 1800);
-    } catch {
-      onNotify('复制失败，请检查浏览器剪贴板权限');
+      onNotify('已复制 Gitea 未解决批注为 Agent 指令', 'success');
+      if (copiedRemoteTimerRef.current) window.clearTimeout(copiedRemoteTimerRef.current);
+      copiedRemoteTimerRef.current = window.setTimeout(() => setCopiedRemote(false), 2200);
+    } else {
+      setManualCopyText(agentPrompt);
+      onNotify('浏览器限制自动写入剪贴板，已选中下方文本，请按 ⌘C / Ctrl+C 复制', 'error');
     }
   }
 
@@ -184,6 +212,47 @@ export const AnnotationRail: React.FC<Props> = ({
         </button>
       </div>
 
+      {manualCopyText && (
+        <div
+          style={{
+            padding: '10px 12px',
+            borderBottom: '1px solid var(--border)',
+            background: 'var(--bg-subtle)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              fontSize: 11.5,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <span>按 ⌘C / Ctrl+C 手动复制：</span>
+            <button
+              className="btn btn-sm btn-ghost btn-icon"
+              onClick={() => setManualCopyText(null)}
+              title="关闭"
+            >
+              <X size={12} />
+            </button>
+          </div>
+          <textarea
+            ref={manualTextareaRef}
+            className="textarea-input"
+            rows={5}
+            readOnly
+            value={manualCopyText}
+            onFocus={(e) => e.currentTarget.select()}
+            style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
+          />
+        </div>
+      )}
+
       {/* TAB 1: Staging Area */}
       {activeTab === 'staging' && (
         <>
@@ -198,14 +267,14 @@ export const AnnotationRail: React.FC<Props> = ({
           >
             <div style={{ display: 'flex', gap: 6 }}>
               <button
-                className="btn btn-sm"
+                className={`btn btn-sm ${copiedStaged ? 'btn-success' : ''}`}
                 style={{ flex: 1 }}
                 disabled={stagedAnnotations.length === 0}
                 onClick={() => void handleCopyStaged()}
                 title="把本次暂存的所有批注复制为干净的结构化文本"
               >
                 {copiedStaged ? <Check size={13} /> : <Copy size={13} />}
-                {copiedStaged ? '已复制' : '复制文本'}
+                {copiedStaged ? `已复制 (${stagedAnnotations.length}条)` : '复制文本'}
               </button>
               <button
                 className="btn btn-sm btn-danger"
@@ -401,7 +470,7 @@ export const AnnotationRail: React.FC<Props> = ({
             }}
           >
             <button
-              className="btn btn-sm btn-primary"
+              className={`btn btn-sm ${copiedRemote ? 'btn-success' : 'btn-primary'}`}
               style={{ flex: 1 }}
               disabled={unresolvedCount === 0}
               onClick={() => void handleCopyRemote()}

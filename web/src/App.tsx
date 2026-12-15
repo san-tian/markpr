@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   BookOpen,
   Check,
+  CheckCircle2,
   ExternalLink,
   FileDiff,
   GitMerge,
@@ -114,13 +116,29 @@ export default function App() {
   // Modals & toast
   const [commitModalMode, setCommitModalMode] = useState<'pr' | 'direct' | null>(null);
   const [showNewFileModal, setShowNewFileModal] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    id: number;
+    message: string;
+    tone: 'info' | 'success' | 'error';
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
-  const notify = useCallback((msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
+  const notify = useCallback((msg: string, tone: 'info' | 'success' | 'error' = 'info') => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    const id = Date.now();
+    setToast({ id, message: msg, tone });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((prev) => (prev && prev.id === id ? null : prev));
+      toastTimerRef.current = null;
     }, 3200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -1049,7 +1067,18 @@ export default function App() {
         />
       )}
 
-      {toast && <div className="toast">{toast}</div>}
+      {toast && (
+        <div
+          key={toast.id}
+          role="status"
+          aria-live="polite"
+          className={`toast toast-${toast.tone}`}
+        >
+          {toast.tone === 'success' && <CheckCircle2 size={15} />}
+          {toast.tone === 'error' && <AlertCircle size={15} />}
+          <span>{toast.message}</span>
+        </div>
+      )}
     </div>
   );
 }
