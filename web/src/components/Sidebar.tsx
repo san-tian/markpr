@@ -10,6 +10,7 @@ import {
   FolderOpen,
   GitBranch,
   GitPullRequest,
+  ListTree,
   RefreshCw,
   Search,
 } from 'lucide-react';
@@ -19,10 +20,11 @@ import type {
   GiteaPullFile,
   GiteaPullRequest,
   GiteaRepo,
+  TocEntry,
   TreeEntry,
 } from '../types';
 
-export type SidebarTab = 'files' | 'pulls' | 'issues';
+export type SidebarTab = 'files' | 'toc' | 'pulls' | 'issues';
 
 interface Props {
   repos: GiteaRepo[];
@@ -43,6 +45,8 @@ interface Props {
   onExitPr: () => void;
   issues: GiteaIssue[];
   onSelectIssue: (issue: GiteaIssue) => void;
+  toc: TocEntry[];
+  onJumpToToc: (entry: TocEntry) => void;
   activeTab: SidebarTab;
   onTabChange: (tab: SidebarTab) => void;
   onRefresh: () => void;
@@ -129,6 +133,8 @@ export const Sidebar: React.FC<Props> = ({
   onExitPr,
   issues,
   onSelectIssue,
+  toc,
+  onJumpToToc,
   activeTab,
   onTabChange,
   onRefresh,
@@ -258,6 +264,12 @@ export const Sidebar: React.FC<Props> = ({
           <FileText size={13} /> 文档
         </button>
         <button
+          className={`sidebar-tab ${activeTab === 'toc' ? 'active' : ''}`}
+          onClick={() => onTabChange('toc')}
+        >
+          <ListTree size={13} /> 大纲
+        </button>
+        <button
           className={`sidebar-tab ${activeTab === 'pulls' ? 'active' : ''}`}
           onClick={() => onTabChange('pulls')}
         >
@@ -307,6 +319,29 @@ export const Sidebar: React.FC<Props> = ({
             )}
           </div>
         </>
+      )}
+
+      {/* Outline / TOC Tab */}
+      {activeTab === 'toc' && (
+        <div className="sidebar-scroll">
+          {toc.length === 0 ? (
+            <div style={{ padding: '24px 12px', textAlign: 'center', fontSize: 12.5, color: 'var(--text-muted)' }}>
+              当前文档没有标题大纲
+            </div>
+          ) : (
+            toc.map((entry) => (
+              <button
+                key={`${entry.id}-${entry.line}`}
+                className="toc-item"
+                style={{ paddingLeft: 8 + Math.max(0, entry.level - 1) * 14 }}
+                onClick={() => onJumpToToc(entry)}
+                title={entry.text}
+              >
+                {entry.text}
+              </button>
+            ))
+          )}
+        </div>
       )}
 
       {/* Pull Requests Tab */}

@@ -8,7 +8,6 @@ import {
   ExternalLink,
   GitPullRequest,
   Inbox,
-  ListTree,
   Loader2,
   MessageSquare,
   Pencil,
@@ -17,9 +16,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { StagedAnnotation, TocEntry, UnifiedAnnotation } from '../types';
+import type { StagedAnnotation, UnifiedAnnotation } from '../types';
 
-export type RailTab = 'staging' | 'submitted' | 'toc';
+export type RailTab = 'staging' | 'submitted';
 
 interface Props {
   activeTab: RailTab;
@@ -35,7 +34,6 @@ interface Props {
   onSubmitStagedToPr?: () => Promise<void>;
   annotations: UnifiedAnnotation[];
   agentPrompt: string;
-  toc: TocEntry[];
   onFocusLine: (line: number) => void;
   onReplyThread: (issueOrPr: number, body: string) => Promise<void>;
   onCloseIssue: (issueNumber: number) => Promise<void>;
@@ -76,7 +74,6 @@ export const AnnotationRail: React.FC<Props> = ({
   onSubmitStagedToPr,
   annotations,
   agentPrompt,
-  toc,
   onFocusLine,
   onReplyThread,
   onCloseIssue,
@@ -184,12 +181,6 @@ export const AnnotationRail: React.FC<Props> = ({
         >
           <MessageSquare size={13} /> 已提交
           {unresolvedCount > 0 && <span className="pill">{unresolvedCount}</span>}
-        </button>
-        <button
-          className={`sidebar-tab ${activeTab === 'toc' ? 'active' : ''}`}
-          onClick={() => onTabChange('toc')}
-        >
-          <ListTree size={13} /> 大纲
         </button>
       </div>
 
@@ -561,35 +552,6 @@ export const AnnotationRail: React.FC<Props> = ({
             )}
           </div>
         </>
-      )}
-
-      {/* TAB 3: Outline TOC */}
-      {activeTab === 'toc' && (
-        <div className="rail-scroll">
-          {toc.length === 0 ? (
-            <div style={{ padding: '24px 12px', textAlign: 'center', fontSize: 12.5, color: 'var(--text-muted)' }}>
-              当前文档没有标题大纲
-            </div>
-          ) : (
-            toc.map((entry) => (
-              <button
-                key={`${entry.id}-${entry.line}`}
-                className="toc-item"
-                style={{ paddingLeft: 8 + Math.max(0, entry.level - 1) * 14 }}
-                onClick={() => {
-                  const target = document.getElementById(entry.id);
-                  if (target) {
-                    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                  } else {
-                    onFocusLine(entry.line);
-                  }
-                }}
-              >
-                {entry.text}
-              </button>
-            ))
-          )}
-        </div>
       )}
     </aside>
   );

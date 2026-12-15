@@ -735,7 +735,7 @@ export default function App() {
           <button
             className="btn btn-ghost btn-icon"
             onClick={() => setShowRight((s) => !s)}
-            title="切换右侧批注与大纲"
+            title="切换右侧批注暂存区"
           >
             <PanelRight size={16} />
           </button>
@@ -780,6 +780,19 @@ export default function App() {
             }}
             issues={issues}
             onSelectIssue={(i) => void handleSelectIssue(i)}
+            toc={fileData?.rendered?.toc ?? []}
+            onJumpToToc={(entry) => {
+              if (mode !== 'read') setMode('read');
+              window.setTimeout(() => {
+                const target = document.getElementById(entry.id);
+                if (target) {
+                  target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                } else {
+                  setFocusedLine(null);
+                  window.setTimeout(() => setFocusedLine(entry.line), 20);
+                }
+              }, 30);
+            }}
             activeTab={sidebarTab}
             onTabChange={setSidebarTab}
             onRefresh={() => {
@@ -935,7 +948,6 @@ export default function App() {
             onSubmitStagedToPr={activePrDetail ? handleSubmitStagedToPr : undefined}
             annotations={annotations}
             agentPrompt={agentPrompt}
-            toc={fileData?.rendered?.toc ?? []}
             onFocusLine={(line) => {
               setFocusedLine(null);
               window.setTimeout(() => setFocusedLine(line), 20);
