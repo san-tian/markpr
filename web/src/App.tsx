@@ -35,6 +35,16 @@ import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar, type SidebarTab } from './components/Sidebar';
 import { isHtmlPath } from './utils/htmlPreview';
 import {
+  buildLocationSearch,
+  formatDocumentTitle,
+  loadLastLocation,
+  loadRepoLastLocation,
+  parseLocationFromSearch,
+  saveLastLocation,
+  type CenterMode,
+  type NavLocation,
+} from './utils/navigation';
+import {
   buildCollapsedMapForLevel,
   dirDepth,
   formatLevelLabel,
@@ -66,8 +76,6 @@ import type {
   TreeEntry,
   UnifiedAnnotation,
 } from './types';
-
-type CenterMode = 'read' | 'edit' | 'diff';
 
 const STORAGE_CONN_KEY = 'markpr:connection:v1';
 const STORAGE_THEME_KEY = 'markpr:theme:v1';
@@ -143,6 +151,16 @@ export default function App() {
   // Active document state
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [fileData, setFileData] = useState<FileResponse | null>(null);
+  const [loadingFile, setLoadingFile] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
+  const [navigating, setNavigating] = useState(false);
+  const initialUrlLocationRef = useRef<NavLocation | null>(
+    typeof window !== 'undefined' ? parseLocationFromSearch(window.location.search) : null,
+  );
+  const lastSyncedNavKeyRef = useRef<string>('');
+  const applyingPopstateRef = useRef(false);
+  const pendingRevealPathRef = useRef<string | null>(null);
+  const navSeqRef = useRef(0);
   const [editorText, setEditorText] = useState<string>('');
   const [draftDiff, setDraftDiff] = useState<DiffResult | null>(null);
   const [jumpToLine, setJumpToLine] = useState<number | null>(null);
@@ -221,6 +239,25 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const expandAncestorsForPath = useCallback((path: string) => {
+    const ancestors = getAncestorDirs(path);
+    if (ancestors.length > 0) {
+      setCollapsedDirs((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const anc of ancestors) {
+          if (next[anc]) {
+            delete next[anc];
+            changed = true;
+          }
+        }
+        if (changed) setActiveTreeLevel(null);
+        return changed ? next : prev;
+      });
+    }
+    setRevealNonce((n) => n + 1);
+  }, []);
+
   const loadRepoData = useCallback(
     async (c: GiteaConnection, repo: GiteaRepo, preferredBranch?: string) => {
       setLoadingRepo(true);
@@ -228,12 +265,24 @@ export default function App() {
         const owner = repo.owner.login;
         const name = repo.name;
         const targetBranch = preferredBranch || repo.default_branch || 'main';
-        const [brRes, treeRes, prRes, issRes] = await Promise.all([
+        const [brRes, initialTreeRes, prRes, issRes] = await Promise.all([
           api.listBranches(c, owner, name),
           api.getTree(c, owner, name, targetBranch).catch(() => ({ ref: targetBranch, entries: [] })),
           api.listPulls(c, owner, name, 'open'),
           api.listIssues(c, owner, name, 'open'),
         ]);
+        let treeRes = initialTreeRes;
+        if (
+          preferredBranch &&
+          treeRes.entries.length === 0 &&
+          brRes.branches.length > 0 &&
+          !brRes.branches.some((b) => b.name === targetBranch)
+        ) {
+          const fallbackBranch = repo.default_branch || brRes.branches[0].name;
+          treeRes = await api
+            .getTree(c, owner, name, fallbackBranch)
+            .catch(() => ({ ref: fallbackBranch, entries: [] }));
+        }
         setBranches(brRes.branches);
         const resolvedBranch = treeRes.ref || targetBranch;
         setCurrentBranch(resolvedBranch);
@@ -241,8 +290,15 @@ export default function App() {
         setTreeContextKey(`${repo.full_name}:${resolvedBranch}`);
         setPulls(prRes.pulls);
         setIssues(issRes.issues);
+        return {
+          resolvedBranch,
+          entries: treeRes.entries,
+          pulls: prRes.pulls,
+          issues: issRes.issues,
+        };
       } catch (err) {
         notify(err instanceof Error ? err.message : '加载仓库失败');
+        return null;
       } finally {
         setLoadingRepo(false);
       }
@@ -250,29 +306,16 @@ export default function App() {
     [notify],
   );
 
-  // Load repositories once authenticated
-  useEffect(() => {
-    if (!user) return;
-    (async () => {
-      try {
-        const { repos: list } = await api.listRepos(conn);
-        setRepos(list);
-        if (list.length > 0) {
-          const savedFull = localStorage.getItem(STORAGE_REPO_KEY);
-          const pick = list.find((r) => r.full_name === savedFull) || list[0];
-          setSelectedRepo(pick);
-          await loadRepoData(conn, pick);
-        }
-      } catch (err) {
-        notify(err instanceof Error ? err.message : '获取仓库列表失败');
-      }
-    })();
-  }, [user, conn, loadRepoData, notify]);
-
   const loadAnnotations = useCallback(
-    async (repo: GiteaRepo, path: string | null, prNum?: number, ref?: string) => {
+    async (
+      repo: GiteaRepo,
+      path: string | null,
+      prNum?: number,
+      ref?: string,
+      connOverride?: GiteaConnection,
+    ) => {
       try {
-        const res = await api.getAnnotations(conn, repo.owner.login, repo.name, {
+        const res = await api.getAnnotations(connOverride ?? conn, repo.owner.login, repo.name, {
           path: path ?? undefined,
           pr: prNum,
           ref,
@@ -288,20 +331,37 @@ export default function App() {
   );
 
   const openFile = useCallback(
-    async (repo: GiteaRepo, path: string, ref: string, prNumber?: number) => {
+    async (
+      repo: GiteaRepo,
+      path: string,
+      ref: string,
+      prNumber?: number,
+      opts?: { silent?: boolean; connOverride?: GiteaConnection; reveal?: boolean },
+    ): Promise<boolean> => {
+      setLoadingFile(true);
       try {
-        const res = await api.getFile(conn, repo.owner.login, repo.name, path, ref);
+        const activeConn = opts?.connOverride ?? conn;
+        const res = await api.getFile(activeConn, repo.owner.login, repo.name, path, ref);
         setActiveFilePath(path);
         setFileData(res);
         const savedDraft = localStorage.getItem(draftStorageKey(repo.full_name, ref, path));
         setEditorText(savedDraft ?? res.file.content);
         setDraftDiff(null);
-        await loadAnnotations(repo, path, prNumber, ref);
+        if (opts?.reveal) {
+          expandAncestorsForPath(path);
+        }
+        await loadAnnotations(repo, path, prNumber, ref, activeConn);
+        return true;
       } catch (err) {
-        notify(err instanceof Error ? err.message : '读取文件失败');
+        if (!opts?.silent) {
+          notify(err instanceof Error ? err.message : '读取文件失败');
+        }
+        return false;
+      } finally {
+        setLoadingFile(false);
       }
     },
-    [conn, loadAnnotations, notify],
+    [conn, expandAncestorsForPath, loadAnnotations, notify],
   );
 
   const openPrFile = useCallback(
@@ -311,10 +371,13 @@ export default function App() {
       path: string,
       customBaseSha?: string,
       preserveMode?: boolean,
-    ) => {
+      opts?: { silent?: boolean; connOverride?: GiteaConnection },
+    ): Promise<boolean> => {
+      setLoadingFile(true);
       try {
+        const activeConn = opts?.connOverride ?? conn;
         const diffRes = await api.getPullFileDiff(
-          conn,
+          activeConn,
           repo.owner.login,
           repo.name,
           prDetail.pr.number,
@@ -346,15 +409,265 @@ export default function App() {
         if (!preserveMode) {
           setMode('diff');
         }
-        await loadAnnotations(repo, path, prDetail.pr.number, diffRes.head_ref);
+        await loadAnnotations(repo, path, prDetail.pr.number, diffRes.head_ref, activeConn);
+        return true;
       } catch (err) {
-        notify(err instanceof Error ? err.message : '加载 PR 文件 Diff 失败');
+        if (!opts?.silent) {
+          notify(err instanceof Error ? err.message : '加载 PR 文件 Diff 失败');
+        }
+        return false;
+      } finally {
+        setLoadingFile(false);
       }
     },
     [conn, loadAnnotations, notify],
   );
 
+  const restoreLocationInRepo = useCallback(
+    async (
+      c: GiteaConnection,
+      repo: GiteaRepo,
+      target: NavLocation | null,
+      opts: { fromUrl: boolean; seq: number },
+    ) => {
+      pendingRevealPathRef.current = !target?.pr && target?.path ? target.path : null;
+      const loaded = await loadRepoData(c, repo, target?.ref);
+      if (!loaded || navSeqRef.current !== opts.seq) return;
+
+      if (target?.pr) {
+        try {
+          const detail = await api.getPullDetail(c, repo.owner.login, repo.name, target.pr);
+          if (navSeqRef.current !== opts.seq) return;
+          setActivePrDetail(detail);
+          setRoundBaseSha('');
+          setPrSplitPreview(false);
+          setSidebarTab('pulls');
+          const targetPath =
+            (target.path &&
+              detail.files.some((f) => f.filename === target.path) &&
+              target.path) ||
+            detail.files.find((f) => /\.(tex|latex|md|markdown|html|htm)$/i.test(f.filename))
+              ?.filename ||
+            detail.files.find((f) => !/\.(png|jpe?g|gif|webp|bmp|svg|pdf|zip)$/i.test(f.filename))
+              ?.filename ||
+            detail.files[0]?.filename;
+          if (targetPath) {
+            const ok = await openPrFile(repo, detail, targetPath, undefined, true, {
+              silent: !opts.fromUrl,
+              connOverride: c,
+            });
+            if (ok && navSeqRef.current === opts.seq) {
+              setMode(target.mode ?? 'diff');
+            }
+          } else {
+            setActiveFilePath(null);
+            setFileData(null);
+            setPullDiff(null);
+            setMode('diff');
+            await loadAnnotations(repo, null, detail.pr.number, undefined, c);
+          }
+          return;
+        } catch {
+          if (navSeqRef.current !== opts.seq) return;
+          if (opts.fromUrl) {
+            notify(`无法恢复 PR #${target.pr}（可能已删除或无权访问）`);
+          }
+        }
+      }
+
+      setActivePrDetail(null);
+      setPullDiff(null);
+      setPrSplitPreview(false);
+      setSidebarTab('files');
+
+      if (target?.path) {
+        pendingRevealPathRef.current = target.path;
+        const ok = await openFile(repo, target.path, loaded.resolvedBranch, undefined, {
+          silent: !opts.fromUrl,
+          connOverride: c,
+          reveal: true,
+        });
+        if (navSeqRef.current !== opts.seq) return;
+        if (ok) {
+          setMode(target.mode === 'edit' ? 'edit' : 'read');
+          return;
+        }
+        pendingRevealPathRef.current = null;
+      }
+
+      setActiveFilePath(null);
+      setFileData(null);
+      setDraftDiff(null);
+      setAnnotations([]);
+      setMode('read');
+    },
+    [loadRepoData, openPrFile, openFile, loadAnnotations, notify],
+  );
+
+  // Load repositories once authenticated and restore URL or last visited file/PR
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    const seq = ++navSeqRef.current;
+    (async () => {
+      try {
+        const { repos: list } = await api.listRepos(conn);
+        if (cancelled || navSeqRef.current !== seq) return;
+        setRepos(list);
+        if (list.length > 0) {
+          const urlTarget = initialUrlLocationRef.current;
+          initialUrlLocationRef.current = null;
+          const fallbackTarget = urlTarget ?? loadLastLocation();
+          const savedFull = fallbackTarget?.repo || localStorage.getItem(STORAGE_REPO_KEY);
+          const pick = list.find((r) => r.full_name === savedFull) || list[0];
+          setSelectedRepo(pick);
+
+          let targetForRepo: NavLocation | null = null;
+          let fromUrl = false;
+          if (urlTarget && urlTarget.repo === pick.full_name) {
+            targetForRepo = urlTarget;
+            fromUrl = true;
+          } else if (fallbackTarget && fallbackTarget.repo === pick.full_name) {
+            targetForRepo = fallbackTarget;
+          } else {
+            const perRepo = loadRepoLastLocation(pick.full_name);
+            if (perRepo) {
+              targetForRepo = { repo: pick.full_name, ...perRepo };
+            }
+          }
+
+          await restoreLocationInRepo(conn, pick, targetForRepo, { fromUrl, seq });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          notify(err instanceof Error ? err.message : '获取仓库列表失败');
+        }
+      } finally {
+        if (!cancelled && navSeqRef.current === seq) {
+          setHydrated(true);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, conn, restoreLocationInRepo, notify]);
+
+  // Keep browser URL, document title, and localStorage synchronized with active file/PR
+  useEffect(() => {
+    if (!hydrated || navigating || !selectedRepo) return;
+
+    const nextLoc: NavLocation = {
+      repo: selectedRepo.full_name,
+      ref: activePrDetail ? undefined : currentBranch || undefined,
+      path: activeFilePath || undefined,
+      pr: activePrDetail ? activePrDetail.pr.number : undefined,
+      mode,
+    };
+
+    saveLastLocation(nextLoc);
+    localStorage.setItem(STORAGE_REPO_KEY, selectedRepo.full_name);
+    document.title = formatDocumentTitle(nextLoc);
+
+    const nextSearch = buildLocationSearch(nextLoc);
+    const navIdentity = `${nextLoc.repo}|${nextLoc.pr ?? ''}|${nextLoc.ref ?? ''}|${nextLoc.path ?? ''}`;
+
+    if (window.location.search !== nextSearch) {
+      if (
+        applyingPopstateRef.current ||
+        !lastSyncedNavKeyRef.current ||
+        lastSyncedNavKeyRef.current === navIdentity
+      ) {
+        window.history.replaceState(null, '', `${window.location.pathname}${nextSearch}`);
+      } else {
+        window.history.pushState(null, '', `${window.location.pathname}${nextSearch}`);
+      }
+    }
+    lastSyncedNavKeyRef.current = navIdentity;
+    applyingPopstateRef.current = false;
+  }, [hydrated, navigating, selectedRepo, currentBranch, activeFilePath, activePrDetail, mode]);
+
+  // Support browser Back / Forward navigation across visited files, branches, repos, and PRs
+  useEffect(() => {
+    if (!hydrated || !user || repos.length === 0) return;
+
+    const onPopState = () => {
+      const target = parseLocationFromSearch(window.location.search);
+      if (!target) return;
+      const targetRepo = repos.find((r) => r.full_name === target.repo);
+      if (!targetRepo) return;
+
+      const seq = ++navSeqRef.current;
+      applyingPopstateRef.current = true;
+      setNavigating(true);
+
+      void (async () => {
+        try {
+          const sameRepo = selectedRepo?.full_name === targetRepo.full_name;
+          if (!sameRepo) {
+            setSelectedRepo(targetRepo);
+            setTree([]);
+            setTreeContextKey('');
+            setActivePrDetail(null);
+            setPullDiff(null);
+            setActiveFilePath(null);
+            setFileData(null);
+            setAnnotations([]);
+            await restoreLocationInRepo(conn, targetRepo, target, { fromUrl: true, seq });
+            return;
+          }
+
+          if (target.pr) {
+            await restoreLocationInRepo(conn, targetRepo, target, { fromUrl: true, seq });
+            return;
+          }
+
+          const desiredBranch = target.ref || currentBranch || targetRepo.default_branch || 'main';
+          if (desiredBranch !== currentBranch || activePrDetail) {
+            await restoreLocationInRepo(conn, targetRepo, target, { fromUrl: true, seq });
+            return;
+          }
+
+          if (target.path) {
+            const ok = await openFile(targetRepo, target.path, desiredBranch, undefined, {
+              reveal: true,
+            });
+            if (ok && navSeqRef.current === seq) {
+              setMode(target.mode === 'edit' ? 'edit' : 'read');
+            }
+          } else {
+            setActiveFilePath(null);
+            setFileData(null);
+            setDraftDiff(null);
+            setAnnotations([]);
+            setMode('read');
+          }
+        } finally {
+          if (navSeqRef.current === seq) {
+            setNavigating(false);
+          }
+        }
+      })();
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [
+    hydrated,
+    user,
+    repos,
+    selectedRepo,
+    currentBranch,
+    activePrDetail,
+    conn,
+    restoreLocationInRepo,
+    openFile,
+  ]);
+
   const handleSelectRepo = async (repo: GiteaRepo) => {
+    const saved = loadRepoLastLocation(repo.full_name);
+    const seq = ++navSeqRef.current;
+    setNavigating(true);
     setSelectedRepo(repo);
     localStorage.setItem(STORAGE_REPO_KEY, repo.full_name);
     setTree([]);
@@ -363,30 +676,56 @@ export default function App() {
     setPullDiff(null);
     setActiveFilePath(null);
     setFileData(null);
+    setDraftDiff(null);
     setAnnotations([]);
-    await loadRepoData(conn, repo);
+    try {
+      await restoreLocationInRepo(
+        conn,
+        repo,
+        saved ? { repo: repo.full_name, ...saved } : null,
+        { fromUrl: false, seq },
+      );
+    } finally {
+      if (navSeqRef.current === seq) {
+        setNavigating(false);
+      }
+    }
   };
 
   const handleSelectBranch = async (branch: string) => {
     if (!selectedRepo) return;
+    const seq = ++navSeqRef.current;
+    setNavigating(true);
     setActivePrDetail(null);
     setPullDiff(null);
     setCurrentBranch(branch);
     try {
       const treeRes = await api.getTree(conn, selectedRepo.owner.login, selectedRepo.name, branch);
+      if (navSeqRef.current !== seq) return;
       setTree(treeRes.entries);
       setTreeContextKey(`${selectedRepo.full_name}:${treeRes.ref || branch}`);
       if (activeFilePath) {
-        await openFile(selectedRepo, activeFilePath, branch);
+        const ok = await openFile(selectedRepo, activeFilePath, branch, undefined, { silent: true });
+        if (!ok && navSeqRef.current === seq) {
+          setActiveFilePath(null);
+          setFileData(null);
+          setAnnotations([]);
+        }
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : '切换分支失败');
+    } finally {
+      if (navSeqRef.current === seq) {
+        setNavigating(false);
+      }
     }
   };
 
   const handleSelectPr = async (pr: GiteaPullRequest) => {
     if (!selectedRepo) return;
     const isSamePr = activePrDetail?.pr.number === pr.number;
+    const seq = ++navSeqRef.current;
+    setNavigating(true);
     try {
       const detail = await api.getPullDetail(
         conn,
@@ -394,6 +733,7 @@ export default function App() {
         selectedRepo.name,
         pr.number,
       );
+      if (navSeqRef.current !== seq) return;
       setActivePrDetail(detail);
       if (!isSamePr) {
         setRoundBaseSha('');
@@ -422,6 +762,10 @@ export default function App() {
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : '加载 PR 详情失败');
+    } finally {
+      if (navSeqRef.current === seq) {
+        setNavigating(false);
+      }
     }
   };
 
@@ -495,11 +839,22 @@ export default function App() {
     const match = issue.title.match(/^\[Doc Review\]\s+(.+)$/);
     if (match) {
       const docPath = match[1].trim();
+      const seq = ++navSeqRef.current;
+      setNavigating(true);
       setActivePrDetail(null);
       setPullDiff(null);
+      setPrSplitPreview(false);
       setMode('read');
-      await openFile(selectedRepo, docPath, currentBranch);
-      notify(`已定位到文档审阅 Issue #${issue.number}`);
+      try {
+        const ok = await openFile(selectedRepo, docPath, currentBranch, undefined, {
+          reveal: true,
+        });
+        if (ok && navSeqRef.current === seq) {
+          notify(`已定位到文档审阅 Issue #${issue.number}`);
+        }
+      } finally {
+        if (navSeqRef.current === seq) setNavigating(false);
+      }
     } else {
       window.open(issue.html_url, '_blank', 'noopener,noreferrer');
     }
@@ -514,10 +869,17 @@ export default function App() {
         void openPrFile(selectedRepo, activePrDetail, clean, roundBaseSha || undefined, true);
         return;
       }
+      const seq = ++navSeqRef.current;
+      setNavigating(true);
       setActivePrDetail(null);
       setPullDiff(null);
+      setPrSplitPreview(false);
       setMode('read');
-      void openFile(selectedRepo, clean, currentBranch);
+      void openFile(selectedRepo, clean, currentBranch, undefined, { reveal: true }).finally(
+        () => {
+          if (navSeqRef.current === seq) setNavigating(false);
+        },
+      );
     },
     [selectedRepo, activePrDetail, openPrFile, roundBaseSha, openFile, currentBranch],
   );
@@ -541,9 +903,25 @@ export default function App() {
     if (!treeContextKey) return;
     if (initializedTreeKeyRef.current === treeContextKey) return;
     initializedTreeKeyRef.current = treeContextKey;
-    setCollapsedDirs(buildCollapsedMapForLevel(allDirPaths, defaultTreeLevel));
+    const nextCollapsed = buildCollapsedMapForLevel(allDirPaths, defaultTreeLevel);
+    const revealPath = pendingRevealPathRef.current || activeFilePath;
+    if (revealPath) {
+      let expandedAny = false;
+      for (const anc of getAncestorDirs(revealPath)) {
+        if (nextCollapsed[anc]) {
+          delete nextCollapsed[anc];
+          expandedAny = true;
+        }
+      }
+      pendingRevealPathRef.current = null;
+      setCollapsedDirs(nextCollapsed);
+      setActiveTreeLevel(expandedAny ? null : defaultTreeLevel);
+      setRevealNonce((n) => n + 1);
+      return;
+    }
+    setCollapsedDirs(nextCollapsed);
     setActiveTreeLevel(defaultTreeLevel);
-  }, [treeContextKey, allDirPaths, defaultTreeLevel]);
+  }, [treeContextKey, allDirPaths, defaultTreeLevel, activeFilePath]);
 
   const applyTreeLevel = useCallback(
     (level: TreeExpandLevel, opts?: { silent?: boolean }) => {
@@ -1180,10 +1558,15 @@ export default function App() {
             activeFilePath={activeFilePath}
             onSelectFile={(p) => {
               if (!selectedRepo) return;
+              const seq = ++navSeqRef.current;
+              setNavigating(true);
               setActivePrDetail(null);
               setPullDiff(null);
+              setPrSplitPreview(false);
               setMode('read');
-              void openFile(selectedRepo, p, currentBranch);
+              void openFile(selectedRepo, p, currentBranch).finally(() => {
+                if (navSeqRef.current === seq) setNavigating(false);
+              });
             }}
             onNewFile={() => setShowNewFileModal(true)}
             pulls={pulls}
@@ -1195,12 +1578,29 @@ export default function App() {
               void openPrFile(selectedRepo, activePrDetail, p, roundBaseSha, true);
             }}
             onExitPr={() => {
+              const seq = ++navSeqRef.current;
+              setNavigating(true);
               setActivePrDetail(null);
               setPullDiff(null);
               setPrSplitPreview(false);
               setMode('read');
               if (selectedRepo && activeFilePath) {
-                void openFile(selectedRepo, activeFilePath, currentBranch);
+                void openFile(selectedRepo, activeFilePath, currentBranch, undefined, {
+                  silent: true,
+                  reveal: true,
+                })
+                  .then((ok) => {
+                    if (!ok && navSeqRef.current === seq) {
+                      setActiveFilePath(null);
+                      setFileData(null);
+                      setAnnotations([]);
+                    }
+                  })
+                  .finally(() => {
+                    if (navSeqRef.current === seq) setNavigating(false);
+                  });
+              } else {
+                setNavigating(false);
               }
             }}
             issues={issues}
@@ -1346,6 +1746,13 @@ export default function App() {
 
           {/* Center Canvas */}
           {!fileData && mode !== 'diff' ? (
+            loadingFile ? (
+              <div className="empty-state">
+                <RefreshCw size={28} strokeWidth={1.6} className="spin-icon" />
+                <h2>正在加载文档…</h2>
+                <p>正在恢复上次访问的仓库与文件内容。</p>
+              </div>
+            ) : (
             <div className="empty-state">
               <BookOpen size={40} strokeWidth={1.4} />
               <h2>欢迎使用 MarkPR</h2>
@@ -1358,6 +1765,7 @@ export default function App() {
                 </button>
               )}
             </div>
+            )
           ) : mode === 'read' && fileData ? (
             pullDiff?.is_image && pullDiff.new_image_url ? (
               <div className="doc-scroll">
