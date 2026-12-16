@@ -463,12 +463,82 @@ function matchAnchoredSpan(
   }
 
   // Cross-page sentence split fallback for long PDF sentences wrapping across page boundaries
+  // Handles both single-anchor and multi-anchor sentences (containing inline math / citations / refs)
   if (allowCrossPageFallback && totalLen >= 34) {
-    // Case 1: Sentence starts near the very bottom of this page
+    // Case 1: Sentence starts near the bottom of this page and continues onto the next page
+    const tailWindow = Math.max(totalLen + 260, 420);
+    const tailStart = Math.max(0, norm.length - tailWindow);
+
+    // Case 1A: Prefix of anchor sequence starts in the bottom tail and runs to the page break
+    if (first.length >= 6) {
+      let searchPos = tailStart;
+      let tries = 0;
+      let bestPrefix: { start: number; end: number; chars: number } | null = null;
+      while (searchPos < norm.length && tries < 20) {
+        const pos = norm.indexOf(first, searchPos);
+        if (pos < 0) break;
+        tries += 1;
+        searchPos = pos + 1;
+
+        let cursor = pos + first.length;
+        let matchedChars = first.length;
+        let splitInsideAnchor = false;
+
+        for (let k = 1; k < normAnchors.length; k += 1) {
+          const nextA = normAnchors[k];
+          const found = norm.indexOf(nextA, cursor);
+          if (found >= 0 && found - cursor <= 280) {
+            cursor = found + nextA.length;
+            matchedChars += nextA.length;
+            continue;
+          }
+          // Check if `nextA` itself splits right across the bottom of the page
+          const minPrefix = matchedChars >= 24 ? 6 : 12;
+          if (nextA.length >= minPrefix) {
+            const pProbe = nextA.slice(0, minPrefix);
+            const pFound = norm.indexOf(pProbe, cursor);
+            if (pFound >= 0 && pFound - cursor <= 140) {
+              let pLen = pProbe.length;
+              while (
+                pFound + pLen < norm.length &&
+                pLen < nextA.length &&
+                norm[pFound + pLen] === nextA[pLen]
+              ) {
+                pLen += 1;
+              }
+              if (pLen >= minPrefix && pFound + pLen >= norm.length - 12) {
+                cursor = pFound + pLen;
+                matchedChars += pLen;
+                splitInsideAnchor = true;
+              }
+            }
+          }
+          break;
+        }
+
+        const distToEnd = norm.length - cursor;
+        const maxDist = splitInsideAnchor ? 12 : 32;
+        if (matchedChars >= 24 && distToEnd <= maxDist) {
+          if (!bestPrefix || matchedChars > bestPrefix.chars) {
+            bestPrefix = { start: pos, end: cursor - 1, chars: matchedChars };
+          }
+        }
+      }
+
+      if (bestPrefix) {
+        return {
+          startIdx: bestPrefix.start,
+          endIdx: bestPrefix.end,
+          allowDynamicTail: false,
+          allowDynamicHead: hl.starts_with_dynamic,
+        };
+      }
+    }
+
+    // Case 1B: First anchor itself splits across the page break
     if (first.length >= 24) {
       const probe = first.slice(0, 20);
-      const tailStart = Math.max(0, norm.length - first.length - 40);
-      const rel = norm.indexOf(probe, tailStart);
+      const rel = norm.indexOf(probe, Math.max(0, norm.length - first.length - 40));
       if (rel >= 0) {
         let len = probe.length;
         while (
@@ -490,13 +560,86 @@ function matchAnchoredSpan(
     }
 
     // Case 2: Sentence finishes at the very start of this page's body text
-    // (immediately after margin line numbers & running header — never mid-paragraph!)
+    // (immediately after margin line numbers, running header, and any top-of-page Figure/Table float)
     const last = normAnchors[normAnchors.length - 1];
+    const windowStart = Math.max(0, bodyStartIdx);
+    const hasTopFloat = /^(figure|table)\d/.test(norm.slice(windowStart, windowStart + 20));
+    const maxStartOffset = hasTopFloat ? 1400 : 10;
+    const minCharsForTopFloat = hasTopFloat ? 24 : 20;
+    const windowEnd = Math.min(norm.length, windowStart + maxStartOffset + totalLen + 220);
+
+    // Case 2A: Suffix of anchor sequence ending with full `last` anchor at top of body text
+    if (last.length >= 6 && windowEnd > windowStart) {
+      const headSlice = norm.slice(windowStart, windowEnd);
+      let scanFrom = 0;
+      let tries = 0;
+      let bestSuffix: { start: number; end: number; chars: number } | null = null;
+
+      while (scanFrom < headSlice.length && tries < 16) {
+        const relLast = headSlice.indexOf(last, scanFrom);
+        if (relLast < 0) break;
+        tries += 1;
+        scanFrom = relLast + 1;
+
+        let startIdx = windowStart + relLast;
+        const endIdx = startIdx + last.length - 1;
+        let matchedChars = last.length;
+
+        for (let k = normAnchors.length - 2; k >= 0; k -= 1) {
+          const prevA = normAnchors[k];
+          const searchLo = Math.max(windowStart, startIdx - 280 - prevA.length);
+          const chunk = norm.slice(searchLo, startIdx);
+          const relPrev = chunk.lastIndexOf(prevA);
+          if (relPrev >= 0 && startIdx - (searchLo + relPrev + prevA.length) <= 280) {
+            startIdx = searchLo + relPrev;
+            matchedChars += prevA.length;
+            continue;
+          }
+          // Check if `prevA` itself split across the page break so its suffix precedes `startIdx`
+          const minSuffix = matchedChars >= 16 ? 8 : 14;
+          if (prevA.length >= minSuffix && startIdx > windowStart) {
+            const probeLen = Math.min(16, prevA.length);
+            const sProbe = prevA.slice(-probeLen);
+            const beforeChunk = norm.slice(windowStart, startIdx);
+            const relEnd = beforeChunk.lastIndexOf(sProbe);
+            if (relEnd >= 0 && beforeChunk.length - (relEnd + probeLen) <= 80) {
+              let sIdx = windowStart + relEnd;
+              let aCur = prevA.length - probeLen - 1;
+              while (sIdx > windowStart && aCur >= 0 && norm[sIdx - 1] === prevA[aCur]) {
+                sIdx -= 1;
+                aCur -= 1;
+              }
+              const sLen = windowStart + relEnd + probeLen - sIdx;
+              if (sLen >= minSuffix && sIdx <= windowStart + maxStartOffset) {
+                startIdx = sIdx;
+                matchedChars += sLen;
+              }
+            }
+          }
+          break;
+        }
+
+        if (matchedChars >= minCharsForTopFloat && startIdx <= windowStart + maxStartOffset) {
+          if (!bestSuffix || matchedChars > bestSuffix.chars) {
+            bestSuffix = { start: startIdx, end: endIdx, chars: matchedChars };
+          }
+        }
+      }
+
+      if (bestSuffix) {
+        return {
+          startIdx: bestSuffix.start,
+          endIdx: bestSuffix.end,
+          allowDynamicTail: hl.ends_with_dynamic,
+          allowDynamicHead: false,
+        };
+      }
+    }
+
+    // Case 2B: Last anchor itself splits across the page break
     if (last.length >= 24) {
       const probe = last.slice(-20);
-      const windowStart = Math.max(0, bodyStartIdx);
-      const windowEnd = Math.min(norm.length, windowStart + last.length + 32);
-      const head = norm.slice(windowStart, windowEnd);
+      const head = norm.slice(windowStart, Math.min(norm.length, windowStart + maxStartOffset + last.length + 32));
       const relPos = head.indexOf(probe);
       if (relPos >= 0) {
         const pos = windowStart + relPos;
@@ -508,8 +651,7 @@ function matchAnchoredSpan(
           anchorCur -= 1;
         }
         const matchedLen = endIdx - startIdx + 1;
-        // Continuation from previous page MUST begin right at body start (within 6 chars)
-        if (matchedLen >= 20 && startIdx <= windowStart + 6) {
+        if (matchedLen >= minCharsForTopFloat && startIdx <= windowStart + maxStartOffset) {
           return {
             startIdx,
             endIdx,
