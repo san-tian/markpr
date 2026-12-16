@@ -220,9 +220,13 @@ fn find_tag_end(source: &str, start: usize) -> Option<usize> {
 }
 
 fn match_skip_block_tag(trimmed: &str) -> Option<&'static str> {
+    let bytes = trimmed.as_bytes();
     for name in ["script", "style", "template"] {
-        if trimmed.len() >= name.len() && trimmed[..name.len()].eq_ignore_ascii_case(name) {
-            let next = trimmed.as_bytes().get(name.len()).copied();
+        if bytes
+            .get(..name.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(name.as_bytes()))
+        {
+            let next = bytes.get(name.len()).copied();
             if next.is_none() || matches!(next, Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) {
                 return Some(name);
             }
@@ -240,7 +244,11 @@ fn skip_until_closing_tag(source: &str, from: usize, tag_name: &str) -> usize {
         };
         let pos = i + rel;
         let rest = &source[pos + 2..];
-        if rest.len() >= tag_name.len() && rest[..tag_name.len()].eq_ignore_ascii_case(tag_name) {
+        if rest
+            .as_bytes()
+            .get(..tag_name.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(tag_name.as_bytes()))
+        {
             let next = rest.as_bytes().get(tag_name.len()).copied();
             if matches!(next, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>')) {
                 if let Some(end_rel) = rest.find('>') {
@@ -284,8 +292,10 @@ fn find_closing_heading_tag(source: &str, from: usize, close_pat: &str) -> Optio
         let rel = source[i..].find("</")?;
         let pos = i + rel;
         let rest = &source[pos..];
-        if rest.len() >= close_pat.len()
-            && rest[..close_pat.len()].eq_ignore_ascii_case(close_pat)
+        if rest
+            .as_bytes()
+            .get(..close_pat.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(close_pat.as_bytes()))
         {
             let after = rest.as_bytes().get(close_pat.len()).copied();
             if matches!(after, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>')) {
@@ -522,5 +532,35 @@ mod tests {
 
         assert_eq!(toc[2].id, "repeated-title");
         assert_eq!(toc[3].id, "repeated-title-1");
+    }
+
+    #[test]
+    fn extracts_toc_safely_with_multibyte_utf8_in_tags_and_ids() {
+        let html = r#"<!doctype html>
+<html>
+<head>
+  <script>const bad = "</中文标签>"; const also = "<h1>ignore</h1>";</script>
+</head>
+<body>
+  <p>长上下文（<128K）+ 高并发（≥64）</p>
+  <h2 id="先修基础为什么需要">先修基础</h2>
+  <h3 id="问题剖析两层拷贝">问题剖析 <span></中></span> 详情</h3>
+  <h1 id="从-lora-adapter">LoRA 结构</h1>
+</body>
+</html>
+"#;
+        let toc = extract_html_toc(html);
+        assert_eq!(toc.len(), 3);
+        assert_eq!(toc[0].level, 2);
+        assert_eq!(toc[0].id, "先修基础为什么需要");
+        assert_eq!(toc[0].text, "先修基础");
+
+        assert_eq!(toc[1].level, 3);
+        assert_eq!(toc[1].id, "问题剖析两层拷贝");
+        assert_eq!(toc[1].text, "问题剖析 详情");
+
+        assert_eq!(toc[2].level, 1);
+        assert_eq!(toc[2].id, "从-lora-adapter");
+        assert_eq!(toc[2].text, "LoRA 结构");
     }
 }

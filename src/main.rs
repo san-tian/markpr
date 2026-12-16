@@ -11,6 +11,7 @@ mod latex;
 mod markdown;
 
 use clap::Parser;
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -44,6 +45,7 @@ async fn main() {
 async fn run_server(config: AppConfig) -> error::Result<()> {
     let bind = config.bind.clone();
     let app = api::build_router(config)
+        .layer(CatchPanicLayer::new())
         .layer(CompressionLayer::new())
         .layer(
             CorsLayer::new()

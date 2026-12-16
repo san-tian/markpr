@@ -248,6 +248,8 @@ window.addEventListener('message',function(ev){
 }catch(_){}})();</script>`;
 }
 
+const SANDBOX_HISTORY_SHIM = `<script data-markpr-sandbox-shim="1">(function(){try{if(window.origin==='null'||location.protocol==='about:'){['replaceState','pushState'].forEach(function(fn){var orig=history&&history[fn];if(typeof orig==='function'){history[fn]=function(){try{return orig.apply(this,arguments);}catch(_){}};}});}}catch(_){}})();</script>`;
+
 export function buildHtmlSrcDoc(
   rawHtml: string,
   opts: {
@@ -260,14 +262,17 @@ export function buildHtmlSrcDoc(
   let doc = rawHtml || '';
   const hasBase = /<base[\s>]/i.test(doc);
   const baseTag = !hasBase && opts.baseHref ? `<base href="${escapeAttr(opts.baseHref)}">` : '';
+  const headInject = [baseTag, opts.enableBridge ? SANDBOX_HISTORY_SHIM : '']
+    .filter(Boolean)
+    .join('\n');
 
-  if (baseTag) {
+  if (headInject) {
     if (/<head\b[^>]*>/i.test(doc)) {
-      doc = doc.replace(/<head\b[^>]*>/i, (m) => `${m}\n${baseTag}`);
+      doc = doc.replace(/<head\b[^>]*>/i, (m) => `${m}\n${headInject}`);
     } else if (/<html\b[^>]*>/i.test(doc)) {
-      doc = doc.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head>${baseTag}</head>`);
+      doc = doc.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head>${headInject}</head>`);
     } else {
-      doc = `<!DOCTYPE html>\n<html><head><meta charset="utf-8">${baseTag}</head><body>${doc}</body></html>`;
+      doc = `<!DOCTYPE html>\n<html><head><meta charset="utf-8">${headInject}</head><body>${doc}</body></html>`;
     }
   } else if (!/<html\b/i.test(doc) && !/<!doctype\b/i.test(doc)) {
     doc = `<!DOCTYPE html>\n<html><head><meta charset="utf-8"></head><body>${doc}</body></html>`;
