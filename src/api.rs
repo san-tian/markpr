@@ -15,13 +15,17 @@ use crate::anchor::{
 };
 use crate::assets::serve_static;
 use crate::config::AppConfig;
-use crate::diff::{compute_diff_with_options, DiffResult};
+use crate::diff::{compute_diff_with_options, compute_source_only_diff, DiffResult};
 use crate::error::{AppError, Result};
 use crate::gitea::{CreateReviewCommentInput, GiteaClient};
+use crate::html::{
+    decode_preview_ref, extract_html_toc, infer_preview_content_type, is_html_path,
+    should_sandbox_preview,
+};
 use crate::latex::{
     compile_repo_latex, extract_latex_toc, find_latex_compiler, is_latex_path, read_cached_pdf,
 };
-use crate::markdown::{render_markdown_with_base, ImageBase};
+use crate::markdown::{render_markdown_with_base, ImageBase, RenderedMarkdown};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -44,6 +48,10 @@ pub fn build_router(config: AppConfig) -> Router {
         .route("/repos/{owner}/{repo}/tree", get(get_tree))
         .route("/repos/{owner}/{repo}/file", get(get_file))
         .route("/repos/{owner}/{repo}/raw/{*path}", get(get_raw_file))
+        .route(
+            "/repos/{owner}/{repo}/preview/{git_ref}/{*path}",
+            get(get_preview_file),
+        )
         .route(
             "/repos/{owner}/{repo}/latex/compile",
             post(compile_latex),
@@ -249,6 +257,34 @@ async fn render_preview(Json(req): Json<RenderReq>) -> Json<Value> {
     Json(json!(rendered))
 }
 
+const HTML_PREVIEW_SANDBOX_CSP: &str =
+    "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals";
+
+fn build_asset_response(clean_path: &str, bytes: Vec<u8>, upstream_ct: String) -> Response {
+    let content_type = infer_preview_content_type(clean_path, &upstream_ct);
+    let mut resp = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type.clone()),
+            (header::CACHE_CONTROL, "private, max-age=300".to_string()),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                "nosniff".to_string(),
+            ),
+        ],
+        bytes,
+    )
+        .into_response();
+
+    if should_sandbox_preview(clean_path, &content_type) {
+        if let Ok(val) = HTML_PREVIEW_SANDBOX_CSP.parse() {
+            resp.headers_mut()
+                .insert(header::CONTENT_SECURITY_POLICY, val);
+        }
+    }
+    resp
+}
+
 async fn get_raw_file(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -260,15 +296,21 @@ async fn get_raw_file(
     let (bytes, content_type) = client
         .get_raw_bytes(&owner, &repo, clean_path, q.git_ref.as_deref())
         .await?;
-    Ok((
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, "private, max-age=300".to_string()),
-        ],
-        bytes,
-    )
-        .into_response())
+    Ok(build_asset_response(clean_path, bytes, content_type))
+}
+
+async fn get_preview_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo, raw_ref, path)): Path<(String, String, String, String)>,
+) -> Result<Response> {
+    let client = client_from_headers(&state, &headers)?;
+    let git_ref = decode_preview_ref(&raw_ref)?;
+    let clean_path = path.trim_start_matches('/');
+    let (bytes, content_type) = client
+        .get_raw_bytes(&owner, &repo, clean_path, Some(&git_ref))
+        .await?;
+    Ok(build_asset_response(clean_path, bytes, content_type))
 }
 
 #[derive(Deserialize)]
@@ -280,6 +322,9 @@ struct DiffRawReq {
 }
 
 async fn diff_raw(Json(req): Json<DiffRawReq>) -> Json<DiffResult> {
+    if req.path.as_deref().map(is_html_path).unwrap_or(false) {
+        return Json(compute_source_only_diff(&req.old_content, &req.new_content));
+    }
     let is_latex = req.path.as_deref().map(is_latex_path).unwrap_or(false);
     Json(compute_diff_with_options(
         &req.old_content,
@@ -344,6 +389,7 @@ async fn get_file(
         .await?;
     let is_markdown = is_markdown_path(&file.path);
     let is_latex = is_latex_path(&file.path);
+    let is_html = is_html_path(&file.path);
     let img_base = ImageBase {
         owner,
         repo,
@@ -360,12 +406,19 @@ async fn get_file(
     } else {
         None
     };
+    let html_toc = if is_html {
+        Some(extract_html_toc(&file.content))
+    } else {
+        None
+    };
     Ok(Json(json!({
         "file": file,
         "is_markdown": is_markdown,
         "is_latex": is_latex,
+        "is_html": is_html,
         "rendered": rendered,
         "latex_toc": latex_toc,
+        "html_toc": html_toc,
     })))
 }
 
@@ -737,12 +790,14 @@ async fn get_pull_file_diff(
             "old_content": "",
             "new_content": "",
             "is_latex": false,
+            "is_html": false,
             "is_binary": true,
             "is_image": is_image,
             "old_image_url": old_image_url,
             "new_image_url": new_image_url,
             "rendered_new": { "html": "", "toc": [], "line_count": 0 },
             "latex_toc": null,
+            "html_toc": null,
             "diff": { "stats": { "additions": 0, "deletions": 0 }, "hunks": [], "rich_blocks": [] },
         })));
     }
@@ -754,10 +809,28 @@ async fn get_pull_file_diff(
         git_ref: Some(head_ref.clone()),
     };
     let is_latex = is_latex_path(&q.path);
-    let diff = compute_diff_with_options(&old_content, &new_content, Some(&img_base), is_latex);
-    let rendered_new = render_markdown_with_base(&new_content, Some(&img_base));
+    let is_html = is_html_path(&q.path);
+    let diff = if is_html {
+        compute_source_only_diff(&old_content, &new_content)
+    } else {
+        compute_diff_with_options(&old_content, &new_content, Some(&img_base), is_latex)
+    };
+    let rendered_new = if is_html {
+        RenderedMarkdown {
+            html: String::new(),
+            toc: Vec::new(),
+            line_count: new_content.lines().count(),
+        }
+    } else {
+        render_markdown_with_base(&new_content, Some(&img_base))
+    };
     let latex_toc = if is_latex {
         Some(extract_latex_toc(&new_content))
+    } else {
+        None
+    };
+    let html_toc = if is_html {
+        Some(extract_html_toc(&new_content))
     } else {
         None
     };
@@ -771,10 +844,12 @@ async fn get_pull_file_diff(
         "old_content": old_content,
         "new_content": new_content,
         "is_latex": is_latex,
+        "is_html": is_html,
         "is_binary": false,
         "is_image": false,
         "rendered_new": rendered_new,
         "latex_toc": latex_toc,
+        "html_toc": html_toc,
         "diff": diff,
     })))
 }
@@ -1667,5 +1742,53 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/diff")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"old_content":"<h1>Old</h1>\n","new_content":"<h1>New</h1>\n","path":"reports/index.html"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn preview_asset_response_sets_mime_and_sandbox_csp() {
+        let html_resp = build_asset_response(
+            "docs/report.html",
+            b"<h1>Hello</h1>".to_vec(),
+            "text/plain; charset=utf-8".into(),
+        );
+        assert_eq!(
+            html_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+        assert!(html_resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("sandbox "));
+
+        let css_resp = build_asset_response(
+            "docs/style.css",
+            b"body { color: #111; }".to_vec(),
+            "text/plain".into(),
+        );
+        assert_eq!(
+            css_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/css; charset=utf-8"
+        );
+        assert!(css_resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .is_none());
     }
 }

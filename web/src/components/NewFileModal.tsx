@@ -12,19 +12,18 @@ interface Props {
 }
 
 export const NewFileModal: React.FC<Props> = ({ baseBranch, onClose, onCreate }) => {
-  const [docType, setDocType] = useState<'md' | 'tex'>('md');
+  const [docType, setDocType] = useState<'md' | 'tex' | 'html'>('md');
   const [path, setPath] = useState('plans/new-plan.md');
   const [title, setTitle] = useState('新文档标题');
   const [mode, setMode] = useState<'pr' | 'direct'>('pr');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  function switchDocType(next: 'md' | 'tex') {
+  function switchDocType(next: 'md' | 'tex' | 'html') {
     setDocType(next);
-    if (next === 'tex' && path.endsWith('.md')) {
-      setPath(path.replace(/\.md$/i, '.tex'));
-    } else if (next === 'md' && path.endsWith('.tex')) {
-      setPath(path.replace(/\.tex$/i, '.md'));
+    const nextExt = next === 'tex' ? '.tex' : next === 'html' ? '.html' : '.md';
+    if (/\.(md|tex|html?)$/i.test(path)) {
+      setPath(path.replace(/\.(md|tex|html?)$/i, nextExt));
     }
   }
 
@@ -42,7 +41,9 @@ export const NewFileModal: React.FC<Props> = ({ baseBranch, onClose, onCreate })
       const initialContent =
         docType === 'tex' || /\.tex$/i.test(cleanPath)
           ? `\\documentclass[10pt,twocolumn,letterpaper]{article}\n\\usepackage[margin=0.75in,columnsep=0.25in]{geometry}\n\\usepackage{amsmath,amssymb,graphicx,booktabs,hyperref}\n\n\\title{${safeTitle}}\n\\author{Anonymous}\n\\date{}\n\n\\begin{document}\n\\maketitle\n\n\\begin{abstract}\nAbstract text here.\n\\end{abstract}\n\n\\section{Introduction}\nStart writing your LaTeX paper here.\n\n\\end{document}\n`
-          : `# ${safeTitle}\n\n## 目标\n\n在这里撰写文档内容（建议每句话独立成行，便于 Git Diff 精准审阅）。\n`;
+          : docType === 'html' || /\.html?$/i.test(cleanPath)
+            ? `<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1" />\n  <title>${safeTitle}</title>\n  <style>\n    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 860px; margin: 40px auto; padding: 0 24px; line-height: 1.7; color: #1c1917; }\n    h1 { border-bottom: 1px solid #e5e7eb; padding-bottom: 10px; }\n  </style>\n</head>\n<body>\n  <h1>${safeTitle}</h1>\n  <p>在这里编写 HTML 页面内容。</p>\n</body>\n</html>\n`
+            : `# ${safeTitle}\n\n## 目标\n\n在这里撰写文档内容（建议每句话独立成行，便于 Git Diff 精准审阅）。\n`;
       await onCreate({ path: cleanPath, content: initialContent, mode });
     } catch (err) {
       setError(err instanceof Error ? err.message : '创建文档失败');
@@ -56,7 +57,7 @@ export const NewFileModal: React.FC<Props> = ({ baseBranch, onClose, onCreate })
       <form className="modal-card" onSubmit={handleSubmit}>
         <div className="modal-header">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <FilePlus2 size={16} /> 新建文档（Markdown / LaTeX）
+            <FilePlus2 size={16} /> 新建文档（Markdown / LaTeX / HTML）
           </span>
           <button type="button" className="btn btn-ghost btn-icon" onClick={onClose}>
             <X size={16} />
@@ -79,6 +80,14 @@ export const NewFileModal: React.FC<Props> = ({ baseBranch, onClose, onCreate })
               onClick={() => switchDocType('tex')}
             >
               LaTeX 论文 (.tex)
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${docType === 'html' ? 'btn-primary' : ''}`}
+              style={{ flex: 1 }}
+              onClick={() => switchDocType('html')}
+            >
+              HTML 页面 (.html)
             </button>
           </div>
           <div>

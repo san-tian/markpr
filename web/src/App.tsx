@@ -25,11 +25,13 @@ import { AnnotationRail, type RailTab } from './components/AnnotationRail';
 import { CommitPrModal } from './components/CommitPrModal';
 import { ConnectModal } from './components/ConnectModal';
 import { DiffViewer } from './components/DiffViewer';
+import { HtmlReader } from './components/HtmlReader';
 import { LatexReader } from './components/LatexReader';
 import { MarkdownEditor } from './components/MarkdownEditor';
 import { MarkdownReader } from './components/MarkdownReader';
 import { NewFileModal } from './components/NewFileModal';
 import { Sidebar, type SidebarTab } from './components/Sidebar';
+import { isHtmlPath } from './utils/htmlPreview';
 import type {
   DiffResult,
   FileResponse,
@@ -113,7 +115,11 @@ export default function App() {
   const [draftDiff, setDraftDiff] = useState<DiffResult | null>(null);
   const [jumpToLine, setJumpToLine] = useState<number | null>(null);
   const [focusedLine, setFocusedLine] = useState<number | null>(null);
-  const [focusedHeading, setFocusedHeading] = useState<{ text: string; nonce: number } | null>(null);
+  const [focusedHeading, setFocusedHeading] = useState<{
+    id?: string;
+    text: string;
+    nonce: number;
+  } | null>(null);
 
   // Annotations & Staging Area
   const [annotations, setAnnotations] = useState<UnifiedAnnotation[]>([]);
@@ -294,8 +300,10 @@ export default function App() {
           },
           is_markdown: /\.(md|markdown|mdx|mkd)$/i.test(path),
           is_latex: diffRes.is_latex ?? /\.(tex|latex)$/i.test(path),
+          is_html: diffRes.is_html ?? isHtmlPath(path),
           rendered: diffRes.rendered_new,
           latex_toc: diffRes.latex_toc ?? null,
+          html_toc: diffRes.html_toc ?? null,
         });
         const savedDraft = localStorage.getItem(
           draftStorageKey(repo.full_name, diffRes.head_branch, path),
@@ -360,7 +368,7 @@ export default function App() {
           activeFilePath &&
           detail.files.some((f) => f.filename === activeFilePath) &&
           activeFilePath) ||
-        detail.files.find((f) => /\.(tex|latex|md|markdown)$/i.test(f.filename))?.filename ||
+        detail.files.find((f) => /\.(tex|latex|md|markdown|html|htm)$/i.test(f.filename))?.filename ||
         detail.files.find((f) => !/\.(png|jpe?g|gif|webp|bmp|svg|pdf|zip)$/i.test(f.filename))
           ?.filename ||
         detail.files[0]?.filename;
@@ -402,7 +410,7 @@ export default function App() {
           (activeFilePath &&
             detail.files.some((f) => f.filename === activeFilePath) &&
             activeFilePath) ||
-          detail.files.find((f) => /\.(tex|latex|md|markdown)$/i.test(f.filename))?.filename ||
+          detail.files.find((f) => /\.(tex|latex|md|markdown|html|htm)$/i.test(f.filename))?.filename ||
           detail.files[0]?.filename;
         if (targetPath) {
           await openPrFile(selectedRepo, detail, targetPath, roundBaseSha || undefined, true);
@@ -459,6 +467,23 @@ export default function App() {
       window.open(issue.html_url, '_blank', 'noopener,noreferrer');
     }
   };
+
+  const handleNavigateRepoFile = useCallback(
+    (targetPath: string) => {
+      if (!selectedRepo) return;
+      const clean = targetPath.replace(/^\/+/, '');
+      if (!clean) return;
+      if (activePrDetail && activePrDetail.files.some((f) => f.filename === clean)) {
+        void openPrFile(selectedRepo, activePrDetail, clean, roundBaseSha || undefined, true);
+        return;
+      }
+      setActivePrDetail(null);
+      setPullDiff(null);
+      setMode('read');
+      void openFile(selectedRepo, clean, currentBranch);
+    },
+    [selectedRepo, activePrDetail, openPrFile, roundBaseSha, openFile, currentBranch],
+  );
 
   const activeRef = activePrDetail ? activePrDetail.pr.head.ref : currentBranch;
   // Pin LaTeX PDF preview to the PR's exact head commit SHA so new commits always recompile
@@ -917,10 +942,12 @@ export default function App() {
             toc={
               fileData?.is_latex
                 ? (fileData.latex_toc ?? [])
-                : (fileData?.rendered?.toc ?? [])
+                : fileData?.is_html
+                  ? (fileData.html_toc ?? [])
+                  : (fileData?.rendered?.toc ?? [])
             }
             onJumpToToc={(entry) => {
-              if (fileData?.is_latex) {
+              if (fileData?.is_latex || fileData?.is_html) {
                 if (mode === 'edit') {
                   setJumpToLine(null);
                   window.setTimeout(() => setJumpToLine(entry.line), 10);
@@ -928,7 +955,7 @@ export default function App() {
                   if (mode !== 'read') setMode('read');
                   setFocusedLine(null);
                   window.setTimeout(() => setFocusedLine(entry.line), 20);
-                  setFocusedHeading({ text: entry.text, nonce: Date.now() });
+                  setFocusedHeading({ id: entry.id, text: entry.text, nonce: Date.now() });
                 }
                 return;
               }
@@ -1048,11 +1075,11 @@ export default function App() {
               <BookOpen size={40} strokeWidth={1.4} />
               <h2>欢迎使用 MarkPR</h2>
               <p>
-                从左侧选择一篇 Markdown 或 LaTeX（.tex）文档开始阅读、划词批注、查看实时 PDF 排版或编辑；或者切换到 PR 标签页审阅 Agent 与协作者提交的改动。所有编辑与批注都原生落盘到你的私有 Gitea。
+                从左侧选择一篇 Markdown、LaTeX（.tex）或 HTML（.html）文档开始阅读、划词批注、查看实时排版或编辑；或者切换到 PR 标签页审阅 Agent 与协作者提交的改动。所有编辑与批注都原生落盘到你的私有 Gitea。
               </p>
               {selectedRepo && (
                 <button className="btn btn-primary" onClick={() => setShowNewFileModal(true)}>
-                  新建第一篇 Markdown / LaTeX 文档
+                  新建第一篇 Markdown / LaTeX / HTML 文档
                 </button>
               )}
             </div>
@@ -1090,6 +1117,25 @@ export default function App() {
                 onNotify={notify}
                 onBeforeRecompile={activePrDetail ? () => refreshActivePr() : undefined}
               />
+            ) : fileData.is_html && selectedRepo && activeFilePath ? (
+              <HtmlReader
+                owner={selectedRepo.owner.login}
+                repo={selectedRepo.name}
+                filePath={activeFilePath}
+                gitRef={previewGitRef}
+                rawContent={fileData.file.content}
+                annotations={annotations}
+                stagedAnnotations={stagedAnnotations}
+                focusedLine={focusedLine}
+                focusedHeading={focusedHeading}
+                onJumpToEdit={(line) => {
+                  setJumpToLine(line);
+                  setMode('edit');
+                }}
+                onStageAnnotation={handleStageAnnotation}
+                onNavigateRepoFile={handleNavigateRepoFile}
+                onNotify={notify}
+              />
             ) : fileData.is_markdown && fileData.rendered ? (
               <MarkdownReader
                 html={fileData.rendered.html}
@@ -1119,7 +1165,7 @@ export default function App() {
               value={editorText}
               originalValue={fileData.file.content}
               theme={theme}
-              language={fileData.is_latex ? 'latex' : 'markdown'}
+              language={fileData.is_latex ? 'latex' : fileData.is_html ? 'html' : 'markdown'}
               jumpToLine={jumpToLine}
               defaultBranch={selectedRepo?.default_branch || 'main'}
               activePrNumber={activePrDetail?.pr.number}
@@ -1173,6 +1219,33 @@ export default function App() {
                         }
                       : undefined
                   }
+                  htmlMeta={
+                    fileData?.is_html && selectedRepo && activeFilePath
+                      ? draftDiff
+                        ? {
+                            isHtml: true,
+                            owner: selectedRepo.owner.login,
+                            repo: selectedRepo.name,
+                            path: activeFilePath,
+                            oldContent: fileData.file.content,
+                            newContent: editorText,
+                            baseRef: activeRef,
+                            headRef: activeRef,
+                          }
+                        : pullDiff && !pullDiff.is_binary
+                          ? {
+                              isHtml: true,
+                              owner: selectedRepo.owner.login,
+                              repo: selectedRepo.name,
+                              path: activeFilePath,
+                              oldContent: pullDiff.old_content,
+                              newContent: pullDiff.new_content,
+                              baseRef: pullDiff.base_ref,
+                              headRef: pullDiff.head_ref,
+                            }
+                          : undefined
+                      : undefined
+                  }
                   titleLabel={activeDiffTitle}
                   theme={theme}
                   canAnnotatePr={!!activePrDetail && !draftDiff}
@@ -1206,7 +1279,7 @@ export default function App() {
 
               {activePrDetail && prSplitPreview && !draftDiff && fileData && (
                 <div className="pr-split-preview-pane">
-                  {!fileData.is_latex && (
+                  {!fileData.is_latex && !fileData.is_html && (
                     <div className="pr-split-preview-bar">
                       <span className="pill pill-add">改后完整预览</span>
                       <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
@@ -1244,6 +1317,25 @@ export default function App() {
                         onStageAnnotation={handleStageAnnotation}
                         onNotify={notify}
                         onBeforeRecompile={activePrDetail ? () => refreshActivePr() : undefined}
+                      />
+                    ) : fileData.is_html && selectedRepo && activeFilePath ? (
+                      <HtmlReader
+                        owner={selectedRepo.owner.login}
+                        repo={selectedRepo.name}
+                        filePath={activeFilePath}
+                        gitRef={previewGitRef}
+                        rawContent={fileData.file.content}
+                        annotations={annotations}
+                        stagedAnnotations={stagedAnnotations}
+                        focusedLine={focusedLine}
+                        focusedHeading={focusedHeading}
+                        onJumpToEdit={(line) => {
+                          setJumpToLine(line);
+                          setMode('edit');
+                        }}
+                        onStageAnnotation={handleStageAnnotation}
+                        onNavigateRepoFile={handleNavigateRepoFile}
+                        onNotify={notify}
                       />
                     ) : fileData.is_markdown && fileData.rendered ? (
                       <MarkdownReader

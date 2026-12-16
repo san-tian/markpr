@@ -68,8 +68,10 @@ export interface FileResponse {
   file: FileContent;
   is_markdown: boolean;
   is_latex?: boolean;
+  is_html?: boolean;
   rendered: RenderedMarkdown | null;
   latex_toc?: TocEntry[] | null;
+  html_toc?: TocEntry[] | null;
 }
 
 export interface LatexDiagnostic {
@@ -210,12 +212,14 @@ export interface PullDiffResponse {
   old_content: string;
   new_content: string;
   is_latex?: boolean;
+  is_html?: boolean;
   is_binary?: boolean;
   is_image?: boolean;
   old_image_url?: string | null;
   new_image_url?: string | null;
   rendered_new: RenderedMarkdown;
   latex_toc?: TocEntry[] | null;
+  html_toc?: TocEntry[] | null;
   diff: DiffResult;
 }
 

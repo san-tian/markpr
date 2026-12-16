@@ -100,6 +100,16 @@ pub fn compute_diff_with_options(
     }
 }
 
+pub fn compute_source_only_diff(old: &str, new: &str) -> DiffResult {
+    let (stats, hunks) = compute_source_diff(old, new);
+    DiffResult {
+        stats,
+        hunks,
+        rich_blocks: Vec::new(),
+        preview_highlights: Vec::new(),
+    }
+}
+
 fn compute_source_diff(old: &str, new: &str) -> (DiffStats, Vec<SourceDiffHunk>) {
     let diff = TextDiff::from_lines(old, new);
     let mut additions = 0usize;

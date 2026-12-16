@@ -10,6 +10,7 @@ import {
   FolderOpen,
   GitBranch,
   GitPullRequest,
+  Globe,
   ListTree,
   RefreshCw,
   Search,
@@ -99,8 +100,8 @@ function buildTree(entries: TreeEntry[]): TreeNode[] {
   const sortNodes = (nodes: TreeNode[]) => {
     nodes.sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-      const aDoc = isMd(a.name) || isTex(a.name);
-      const bDoc = isMd(b.name) || isTex(b.name);
+      const aDoc = isMd(a.name) || isTex(a.name) || isHtml(a.name);
+      const bDoc = isMd(b.name) || isTex(b.name) || isHtml(b.name);
       if (!a.isDir && aDoc !== bDoc) return aDoc ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
@@ -116,6 +117,10 @@ function isMd(path: string): boolean {
 
 function isTex(path: string): boolean {
   return /\.(tex|latex)$/i.test(path);
+}
+
+function isHtml(path: string): boolean {
+  return /\.(html|htm)$/i.test(path);
 }
 
 export const Sidebar: React.FC<Props> = ({
@@ -181,17 +186,25 @@ export const Sidebar: React.FC<Props> = ({
       }
       const md = isMd(node.path);
       const tex = isTex(node.path);
+      const html = isHtml(node.path);
       return (
         <button
           key={node.path}
-          className={`tree-row ${md || tex ? 'is-md' : ''} ${activeFilePath === node.path ? 'active' : ''}`}
+          className={`tree-row ${md || tex || html ? 'is-md' : ''} ${activeFilePath === node.path ? 'active' : ''}`}
           style={{ paddingLeft: 24 + depth * 14 }}
           onClick={() => onSelectFile(node.path)}
           title={node.path}
         >
-          {md || tex ? <FileText size={14} style={{ flexShrink: 0 }} /> : <FileCode2 size={14} style={{ flexShrink: 0, opacity: 0.6 }} />}
+          {html ? (
+            <Globe size={14} style={{ flexShrink: 0 }} />
+          ) : md || tex ? (
+            <FileText size={14} style={{ flexShrink: 0 }} />
+          ) : (
+            <FileCode2 size={14} style={{ flexShrink: 0, opacity: 0.6 }} />
+          )}
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>{node.name}</span>
           {tex && <span className="tree-badge-tex">TeX</span>}
+          {html && <span className="tree-badge-html">HTML</span>}
         </button>
       );
     });
@@ -254,7 +267,7 @@ export const Sidebar: React.FC<Props> = ({
                 ))}
               </select>
             </div>
-            <button className="btn btn-sm" onClick={onNewFile} title="新建 Markdown 文档">
+            <button className="btn btn-sm" onClick={onNewFile} title="新建 Markdown / LaTeX / HTML 文档">
               <FilePlus2 size={13} /> 新建
             </button>
           </div>

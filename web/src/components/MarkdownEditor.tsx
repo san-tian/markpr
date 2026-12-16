@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { html as htmlLang } from '@codemirror/lang-html';
 import { markdown } from '@codemirror/lang-markdown';
 import { HighlightStyle, StreamLanguage, syntaxHighlighting } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
@@ -23,13 +24,14 @@ import {
 import { api } from '../api';
 import { hydrateRenderedMarkdown } from '../renderHydrate';
 import type { GiteaConnection, LatexCompileResult } from '../types';
+import { buildHtmlBaseHref, buildHtmlSrcDoc } from '../utils/htmlPreview';
 import { PdfPreview } from './PdfPreview';
 
 interface Props {
   value: string;
   originalValue: string;
   theme: 'light' | 'dark';
-  language?: 'markdown' | 'latex';
+  language?: 'markdown' | 'latex' | 'html';
   jumpToLine: number | null;
   defaultBranch: string;
   activePrNumber?: number;
@@ -93,6 +95,7 @@ export const MarkdownEditor: React.FC<Props> = ({
 
   const [splitPreview, setSplitPreview] = useState(true);
   const [previewHtml, setPreviewHtml] = useState('');
+  const [debouncedHtmlDraft, setDebouncedHtmlDraft] = useState(value);
 
   // LaTeX live compile state
   const [compilingLatex, setCompilingLatex] = useState(false);
@@ -105,6 +108,7 @@ export const MarkdownEditor: React.FC<Props> = ({
 
   const isDirty = value !== originalValue;
   const isLatex = language === 'latex';
+  const isHtml = language === 'html';
 
   const compileDraftLatex = useCallback(async () => {
     if (!isLatex || !latexContext?.available) return;
@@ -159,7 +163,9 @@ export const MarkdownEditor: React.FC<Props> = ({
 
     const langExt = isLatex
       ? StreamLanguage.define(stex)
-      : markdown({ codeLanguages: languages });
+      : isHtml
+        ? htmlLang()
+        : markdown({ codeLanguages: languages });
 
     const state = EditorState.create({
       doc: value,
@@ -211,7 +217,7 @@ export const MarkdownEditor: React.FC<Props> = ({
     };
     // Re-create only on theme or language change; external value sync handled below
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [theme, isLatex]);
+  }, [theme, language]);
 
   // Keep CodeMirror synced when switching files or discarding drafts
   useEffect(() => {
@@ -240,7 +246,7 @@ export const MarkdownEditor: React.FC<Props> = ({
 
   // Debounced live preview for Markdown via Rust renderer
   useEffect(() => {
-    if (!splitPreview || isLatex) return;
+    if (!splitPreview || isLatex || isHtml) return;
     const timer = window.setTimeout(async () => {
       try {
         const res = await api.renderMarkdown(value, imageContext);
@@ -250,12 +256,29 @@ export const MarkdownEditor: React.FC<Props> = ({
       }
     }, 160);
     return () => window.clearTimeout(timer);
-  }, [value, splitPreview, isLatex, imageContext]);
+  }, [value, splitPreview, isLatex, isHtml, imageContext]);
 
   useEffect(() => {
-    if (!splitPreview || isLatex) return;
+    if (!splitPreview || isLatex || isHtml) return;
     void hydrateRenderedMarkdown(previewRef.current, theme);
-  }, [previewHtml, theme, splitPreview, isLatex]);
+  }, [previewHtml, theme, splitPreview, isLatex, isHtml]);
+
+  // Debounced live preview for HTML draft in sandboxed iframe
+  useEffect(() => {
+    if (!splitPreview || !isHtml) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedHtmlDraft(value);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [value, splitPreview, isHtml]);
+
+  const htmlPreviewSrcDoc = useMemo(() => {
+    if (!isHtml) return '';
+    const baseHref = imageContext
+      ? buildHtmlBaseHref(imageContext.owner, imageContext.repo, imageContext.ref, imageContext.path)
+      : undefined;
+    return buildHtmlSrcDoc(debouncedHtmlDraft, { baseHref, enableBridge: false });
+  }, [isHtml, debouncedHtmlDraft, imageContext]);
 
   // Initial PDF compile when opening a LaTeX file in split edit mode
   useEffect(() => {
@@ -283,7 +306,9 @@ export const MarkdownEditor: React.FC<Props> = ({
           <span style={{ color: 'var(--text-secondary)' }}>
             {isLatex
               ? 'LaTeX 源码编辑（CodeMirror 6 · ⌘B 编译 PDF 预览）'
-              : '原始文本保真编辑（CodeMirror 6 · 不重排未改行）'}
+              : isHtml
+                ? 'HTML 源码编辑（CodeMirror 6 · 实时沙箱预览）'
+                : '原始文本保真编辑（CodeMirror 6 · 不重排未改行）'}
           </span>
           {isDirty ? (
             <span className="pill pill-warn">未提交草稿 · 已本地暂存</span>
@@ -346,7 +371,7 @@ export const MarkdownEditor: React.FC<Props> = ({
 
       <div className="editor-split">
         <div className="editor-pane" ref={hostRef} />
-        {splitPreview && !isLatex && (
+        {splitPreview && !isLatex && !isHtml && (
           <div className="editor-preview-pane">
             <div className="doc-paper" style={{ padding: '28px 32px' }}>
               <div
@@ -355,6 +380,17 @@ export const MarkdownEditor: React.FC<Props> = ({
                 dangerouslySetInnerHTML={{ __html: previewHtml }}
               />
             </div>
+          </div>
+        )}
+        {splitPreview && isHtml && (
+          <div className="editor-preview-pane html-editor-preview-pane">
+            <iframe
+              className="html-preview-frame is-full"
+              title={imageContext?.path || 'HTML Preview'}
+              srcDoc={htmlPreviewSrcDoc}
+              sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals"
+              referrerPolicy="no-referrer"
+            />
           </div>
         )}
         {splitPreview && isLatex && (

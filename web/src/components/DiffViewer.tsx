@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Code2, Eye, FileDiff, MessageSquarePlus, Plus, Send, Sparkles } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Code2, Eye, FileDiff, Globe, MessageSquarePlus, Plus, Send, Sparkles } from 'lucide-react';
 import { hydrateRenderedMarkdown } from '../renderHydrate';
 import type { DiffResult, GiteaPullCommit, RichDiffBlock, SelectionDraft } from '../types';
+import { buildHtmlBaseHref, buildHtmlSrcDoc } from '../utils/htmlPreview';
 import { isEnterSubmit } from '../utils/keyboard';
 
 interface Props {
@@ -11,6 +12,16 @@ interface Props {
     isImage: boolean;
     oldImageUrl?: string | null;
     newImageUrl?: string | null;
+  };
+  htmlMeta?: {
+    isHtml: boolean;
+    owner: string;
+    repo: string;
+    path: string;
+    oldContent: string;
+    newContent: string;
+    baseRef?: string;
+    headRef?: string;
   };
   titleLabel: string;
   theme: 'light' | 'dark';
@@ -27,6 +38,7 @@ interface Props {
 export const DiffViewer: React.FC<Props> = ({
   diff,
   binaryMeta,
+  htmlMeta,
   titleLabel,
   theme,
   canAnnotatePr,
@@ -38,10 +50,37 @@ export const DiffViewer: React.FC<Props> = ({
   onAnnotatePr,
   onStageAnnotation,
 }) => {
-  const [viewMode, setViewMode] = useState<'rendered' | 'source'>('rendered');
+  const isHtmlDiff = Boolean(htmlMeta?.isHtml);
+  const [viewMode, setViewMode] = useState<'rendered' | 'source'>(isHtmlDiff ? 'source' : 'rendered');
   const [showUnchanged, setShowUnchanged] = useState(false);
   const [onlyChangedSentences, setOnlyChangedSentences] = useState(false);
   const richContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setViewMode(isHtmlDiff ? 'source' : 'rendered');
+  }, [isHtmlDiff, htmlMeta?.path]);
+
+  const oldHtmlSrcDoc = useMemo(() => {
+    if (!isHtmlDiff || !htmlMeta || !htmlMeta.oldContent.trim()) return '';
+    const baseHref = buildHtmlBaseHref(
+      htmlMeta.owner,
+      htmlMeta.repo,
+      htmlMeta.baseRef || 'main',
+      htmlMeta.path,
+    );
+    return buildHtmlSrcDoc(htmlMeta.oldContent, { baseHref, enableBridge: false });
+  }, [isHtmlDiff, htmlMeta]);
+
+  const newHtmlSrcDoc = useMemo(() => {
+    if (!isHtmlDiff || !htmlMeta || !htmlMeta.newContent.trim()) return '';
+    const baseHref = buildHtmlBaseHref(
+      htmlMeta.owner,
+      htmlMeta.repo,
+      htmlMeta.headRef || 'main',
+      htmlMeta.path,
+    );
+    return buildHtmlSrcDoc(htmlMeta.newContent, { baseHref, enableBridge: false });
+  }, [isHtmlDiff, htmlMeta]);
 
   // Active inline comment composer for source diff or rich block
   const [activeCommentTarget, setActiveCommentTarget] = useState<{
@@ -55,9 +94,9 @@ export const DiffViewer: React.FC<Props> = ({
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (viewMode !== 'rendered') return;
+    if (viewMode !== 'rendered' || isHtmlDiff) return;
     void hydrateRenderedMarkdown(richContainerRef.current, theme);
-  }, [diff, viewMode, showUnchanged, theme]);
+  }, [diff, viewMode, showUnchanged, theme, isHtmlDiff]);
 
   function stageInlineComment() {
     if (!activeCommentTarget || !commentBody.trim()) return;
@@ -144,7 +183,11 @@ export const DiffViewer: React.FC<Props> = ({
             </span>
           ) : (
             <>
-              <span className="pill pill-accent">{changedBlockCount} 处改动</span>
+              {isHtmlDiff ? (
+                <span className="pill pill-html">HTML 对比</span>
+              ) : (
+                <span className="pill pill-accent">{changedBlockCount} 处改动</span>
+              )}
               <span className="pill pill-add">+{diff.stats.additions}</span>
               <span className="pill pill-del">-{diff.stats.deletions}</span>
             </>
@@ -177,7 +220,7 @@ export const DiffViewer: React.FC<Props> = ({
 
         {!binaryMeta?.isBinary && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            {viewMode === 'rendered' && (
+            {viewMode === 'rendered' && !isHtmlDiff && (
               <>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>
                   <input
@@ -202,7 +245,15 @@ export const DiffViewer: React.FC<Props> = ({
                 className={viewMode === 'rendered' ? 'active' : ''}
                 onClick={() => setViewMode('rendered')}
               >
-                <Sparkles size={13} /> 句内修订 Diff
+                {isHtmlDiff ? (
+                  <>
+                    <Globe size={13} /> 渲染对比
+                  </>
+                ) : (
+                  <>
+                    <Sparkles size={13} /> 句内修订 Diff
+                  </>
+                )}
               </button>
               <button
                 className={viewMode === 'source' ? 'active' : ''}
@@ -255,6 +306,45 @@ export const DiffViewer: React.FC<Props> = ({
           <div className="empty-state" style={{ height: 'auto' }}>
             <h2>当前对比范围没有差异</h2>
             <p>两个版本的内容完全一致。</p>
+          </div>
+        ) : viewMode === 'rendered' && isHtmlDiff ? (
+          <div className="html-diff-grid">
+            <div className="html-diff-card is-old">
+              <div className="image-diff-header">
+                <span className="pill pill-del">修改前 (Base)</span>
+              </div>
+              <div className="html-diff-stage">
+                {oldHtmlSrcDoc ? (
+                  <iframe
+                    className="html-diff-frame"
+                    title="修改前 HTML"
+                    srcDoc={oldHtmlSrcDoc}
+                    sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <span className="image-diff-empty">此前不存在（新增 HTML 文件）</span>
+                )}
+              </div>
+            </div>
+            <div className="html-diff-card is-new">
+              <div className="image-diff-header">
+                <span className="pill pill-add">修改后 (HEAD)</span>
+              </div>
+              <div className="html-diff-stage">
+                {newHtmlSrcDoc ? (
+                  <iframe
+                    className="html-diff-frame"
+                    title="修改后 HTML"
+                    srcDoc={newHtmlSrcDoc}
+                    sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <span className="image-diff-empty">HTML 文件已被删除</span>
+                )}
+              </div>
+            </div>
           </div>
         ) : viewMode === 'rendered' ? (
           <article className="doc-paper">
