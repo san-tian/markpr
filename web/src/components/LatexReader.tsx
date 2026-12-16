@@ -148,6 +148,29 @@ export const LatexReader: React.FC<Props> = ({
   const [numPages, setNumPages] = useState(0);
   const [showLog, setShowLog] = useState(false);
   const [showDiffHighlights, setShowDiffHighlights] = useState(true);
+  const [onlyChangedPages, setOnlyChangedPages] = useState(false);
+  const [changedPages, setChangedPages] = useState<number[]>([]);
+  const [scanningChangedPages, setScanningChangedPages] = useState(false);
+  const [jumpToPageReq, setJumpToPageReq] = useState<{ page: number; nonce: number } | null>(null);
+
+  const hasDiffHighlights = Boolean(diffHighlights && diffHighlights.length > 0);
+
+  useEffect(() => {
+    if (!hasDiffHighlights) {
+      setOnlyChangedPages(false);
+      setChangedPages([]);
+      setScanningChangedPages(false);
+    }
+  }, [hasDiffHighlights]);
+
+  const handleChangedPagesChange = useCallback((pages: number[], scanning: boolean) => {
+    setChangedPages(pages);
+    setScanningChangedPages(scanning);
+  }, []);
+
+  const handleExitChangedOnly = useCallback(() => {
+    setOnlyChangedPages(false);
+  }, []);
 
   // Floating selection annotation state
   const pdfScrollRef = useRef<HTMLDivElement>(null);
@@ -271,7 +294,11 @@ export const LatexReader: React.FC<Props> = ({
           const pageEl = pdfHostRef.current.querySelector<HTMLElement>(
             `[data-pdf-page="${targetPage}"]`,
           );
-          pageEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          if (pageEl) {
+            pageEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else {
+            setJumpToPageReq({ page: targetPage, nonce: Date.now() });
+          }
         }
       } else {
         // Also jump straight to the matching PR diff highlight rect on the PDF page
@@ -795,13 +822,13 @@ export const LatexReader: React.FC<Props> = ({
             <span className="pill pill-accent">LaTeX</span>
           )}
 
-          {diffHighlights && diffHighlights.length > 0 && (
+          {hasDiffHighlights && (
             <button
               className={`btn btn-sm ${showDiffHighlights ? 'btn-diff-hl-active' : 'btn-ghost'}`}
               onClick={() => setShowDiffHighlights((v) => !v)}
               title="切换 PR 改动句高亮（绿=新增，蓝=修改）"
             >
-              <Highlighter size={12} /> 高亮 {diffHighlights.length}
+              <Highlighter size={12} /> 高亮 {diffHighlights!.length}
               {showDiffHighlights && (
                 <span className="diff-hl-inline-dots" aria-hidden="true">
                   <span className="diff-hl-dot is-added" />
@@ -809,6 +836,31 @@ export const LatexReader: React.FC<Props> = ({
                 </span>
               )}
             </button>
+          )}
+
+          {hasDiffHighlights && viewMode !== 'source' && (
+            <label
+              className={`latex-changed-only-toggle ${onlyChangedPages ? 'is-active' : ''}`}
+              title={
+                scanningChangedPages
+                  ? '正在扫描包含 PR 改动的页面...'
+                  : changedPages.length > 0
+                    ? `仅显示包含 PR 改动的页面（第 ${changedPages.join(', ')} 页）`
+                    : '仅显示有变化的页面'
+              }
+            >
+              <input
+                type="checkbox"
+                checked={onlyChangedPages}
+                onChange={(e) => setOnlyChangedPages(e.target.checked)}
+              />
+              <span>仅看改动页</span>
+              {scanningChangedPages ? (
+                <Loader2 size={11} className="spin-icon" />
+              ) : changedPages.length > 0 ? (
+                <span className="latex-changed-count">{changedPages.length}</span>
+              ) : null}
+            </label>
           )}
         </div>
 
@@ -1076,10 +1128,15 @@ export const LatexReader: React.FC<Props> = ({
                 conn={conn}
                 zoom={zoom}
                 stagedAnnotations={stagedAnnotations}
-                diffHighlights={showDiffHighlights ? diffHighlights : undefined}
+                diffHighlights={diffHighlights}
+                showDiffHighlights={showDiffHighlights}
+                onlyChangedPages={onlyChangedPages}
+                jumpToPage={jumpToPageReq}
                 jumpToHeading={focusedHeading}
                 onNumPages={setNumPages}
                 onCurrentPageChange={setCurrentPage}
+                onChangedPagesChange={handleChangedPagesChange}
+                onExitChangedOnly={handleExitChangedOnly}
                 onEffectiveScaleChange={(s) => {
                   renderedScaleRef.current = s;
                 }}

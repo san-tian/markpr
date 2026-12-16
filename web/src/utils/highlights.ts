@@ -616,6 +616,56 @@ export interface PdfDiffHighlightItem {
   rect: PdfHighlightRect;
 }
 
+export interface PdfPageTextItem {
+  str: string;
+  cssBottom?: number;
+}
+
+/**
+ * Determine whether a PDF page's extracted text content matches any PR `PreviewHighlight`.
+ * Mirrors `findPdfDiffHighlights` normalization and header cutoff without requiring
+ * canvas or `.textLayer` rendering, allowing instant changed-page filtering across all pages.
+ */
+export function pageTextMatchesHighlights(
+  items: PdfPageTextItem[],
+  pageHeight: number,
+  highlights: PreviewHighlight[],
+): boolean {
+  if (items.length === 0 || highlights.length === 0) return false;
+
+  const headerCutoff = pageHeight > 0 ? pageHeight * 0.082 : 0;
+  let norm = '';
+  let bodyStartIdx: number | null = null;
+
+  for (const item of items) {
+    if (!item.str) continue;
+    const chunk = normalizeAlnumString(item.str);
+    if (!chunk) continue;
+
+    if (bodyStartIdx === null) {
+      const trimmed = item.str.trim();
+      const isPureDigits = /^\d+$/.test(trimmed);
+      const belowHeader =
+        headerCutoff <= 0 || item.cssBottom === undefined || item.cssBottom > headerCutoff;
+      if (!isPureDigits && belowHeader) {
+        bodyStartIdx = norm.length;
+      }
+    }
+
+    norm += chunk;
+  }
+
+  if (!norm) return false;
+  const effectiveBodyStart = bodyStartIdx ?? 0;
+
+  for (const hl of highlights) {
+    if (matchAnchoredSpan(norm, hl, true, effectiveBodyStart)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Locate added & modified sentences from `PreviewHighlight[]` on a rendered PDF page's `.textLayer`.
  */

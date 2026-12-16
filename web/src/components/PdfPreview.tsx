@@ -6,7 +6,9 @@ import type { GiteaConnection, PdfHighlightRect, PreviewHighlight, StagedAnnotat
 import {
   findPdfDiffHighlights,
   findTextLayerFallbackRects,
+  pageTextMatchesHighlights,
   parseQuotePage,
+  type PdfPageTextItem,
 } from '../utils/highlights';
 
 let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
@@ -28,6 +30,9 @@ interface PdfPageProps {
   scale: number;
   dpr: number;
   defaultSize: { width: number; height: number };
+  initiallyVisible?: boolean;
+  hasChanges?: boolean;
+  changedOrder?: { index: number; total: number };
   stagedAnnotations?: StagedAnnotation[];
   diffHighlights?: PreviewHighlight[];
 }
@@ -41,18 +46,29 @@ const PdfPageView: React.FC<PdfPageProps> = ({
   scale,
   dpr,
   defaultSize,
+  initiallyVisible,
+  hasChanges,
+  changedOrder,
   stagedAnnotations,
   diffHighlights,
 }) => {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
-  const [isNearViewport, setIsNearViewport] = useState(pageNumber <= 3);
+  const [isNearViewport, setIsNearViewport] = useState(
+    initiallyVisible !== undefined ? initiallyVisible : pageNumber <= 3,
+  );
   const [textLayerNonce, setTextLayerNonce] = useState(0);
   const [dims, setDims] = useState<{ width: number; height: number }>({
     width: Math.max(1, Math.round(defaultSize.width * scale)),
     height: Math.max(1, Math.round(defaultSize.height * scale)),
   });
+
+  useEffect(() => {
+    if (initiallyVisible) {
+      setIsNearViewport(true);
+    }
+  }, [initiallyVisible]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -224,7 +240,16 @@ const PdfPageView: React.FC<PdfPageProps> = ({
   return (
     <div className="pdf-page-block" data-pdf-page={pageNumber}>
       <div className="pdf-page-label">
-        Page {pageNumber} / {totalPages}
+        <span>
+          Page {pageNumber} / {totalPages}
+        </span>
+        {changedOrder ? (
+          <span className="pdf-page-changed-badge">
+            改动页 {changedOrder.index}/{changedOrder.total}
+          </span>
+        ) : hasChanges ? (
+          <span className="pdf-page-changed-badge">有改动</span>
+        ) : null}
       </div>
       <div
         ref={wrapRef}
@@ -284,11 +309,15 @@ interface Props {
   zoom: number | 'fit';
   stagedAnnotations?: StagedAnnotation[];
   diffHighlights?: PreviewHighlight[];
-  jumpToPage?: number | null;
+  showDiffHighlights?: boolean;
+  onlyChangedPages?: boolean;
+  jumpToPage?: number | { page: number; nonce: number } | null;
   jumpToHeading?: { text: string; nonce: number } | null;
   onNumPages?: (n: number) => void;
   onCurrentPageChange?: (p: number) => void;
   onEffectiveScaleChange?: (scale: number) => void;
+  onChangedPagesChange?: (pages: number[], scanning: boolean) => void;
+  onExitChangedOnly?: () => void;
   onContainerRef?: (el: HTMLDivElement | null) => void;
   onMouseUp?: () => void;
 }
@@ -299,17 +328,33 @@ export const PdfPreview: React.FC<Props> = ({
   zoom,
   stagedAnnotations,
   diffHighlights,
+  showDiffHighlights = true,
+  onlyChangedPages = false,
   jumpToPage,
   jumpToHeading,
   onNumPages,
   onCurrentPageChange,
   onEffectiveScaleChange,
+  onChangedPagesChange,
+  onExitChangedOnly,
   onContainerRef,
   onMouseUp,
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
+  const pageTextCacheRef = useRef<Map<number, { items: PdfPageTextItem[]; height: number }>>(
+    new Map(),
+  );
+  const lastVisiblePageRef = useRef<number>(1);
+  const pendingScrollPageRef = useRef<number | null>(null);
+  const onChangedPagesChangeRef = useRef(onChangedPagesChange);
+  onChangedPagesChangeRef.current = onChangedPagesChange;
+  const onExitChangedOnlyRef = useRef(onExitChangedOnly);
+  onExitChangedOnlyRef.current = onExitChangedOnly;
+
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
+  const [changedPages, setChangedPages] = useState<number[]>([]);
+  const [scanningChangedPages, setScanningChangedPages] = useState(false);
   const [baseSize, setBaseSize] = useState<{ width: number; height: number }>({
     width: 612,
     height: 792,
@@ -361,9 +406,12 @@ export const PdfPreview: React.FC<Props> = ({
 
   // Load PDF document whenever pdfUrl changes
   useEffect(() => {
+    pageTextCacheRef.current.clear();
     if (!pdfUrl) {
       setDoc(null);
       setNumPages(0);
+      setChangedPages([]);
+      setScanningChangedPages(false);
       return;
     }
     let cancelled = false;
@@ -418,16 +466,140 @@ export const PdfPreview: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pdfUrl, conn.url, conn.token]);
 
+  // Scan all PDF pages' text content once to identify pages containing PR diff highlights
+  useEffect(() => {
+    if (!doc || !diffHighlights || diffHighlights.length === 0) {
+      setChangedPages([]);
+      setScanningChangedPages(false);
+      onChangedPagesChangeRef.current?.([], false);
+      return;
+    }
+    let cancelled = false;
+    setScanningChangedPages(true);
+    onChangedPagesChangeRef.current?.([], true);
+
+    (async () => {
+      const matched: number[] = [];
+      for (let p = 1; p <= doc.numPages; p += 1) {
+        if (cancelled) return;
+        let cached = pageTextCacheRef.current.get(p);
+        if (!cached) {
+          const page = await doc.getPage(p);
+          if (cancelled) return;
+          const vp = page.getViewport({ scale: 1 });
+          const tc = await page.getTextContent();
+          if (cancelled) return;
+          const items: PdfPageTextItem[] = [];
+          for (const it of tc.items) {
+            if (!('str' in it) || !it.str) continue;
+            let cssBottom: number | undefined;
+            if (Array.isArray(it.transform) && it.transform.length >= 6) {
+              const pt = vp.convertToViewportPoint(it.transform[4], it.transform[5]);
+              if (typeof pt?.[1] === 'number' && Number.isFinite(pt[1])) {
+                cssBottom = pt[1];
+              }
+            }
+            items.push({ str: it.str, cssBottom });
+          }
+          cached = { items, height: vp.height };
+          pageTextCacheRef.current.set(p, cached);
+        }
+        if (pageTextMatchesHighlights(cached.items, cached.height, diffHighlights)) {
+          matched.push(p);
+        }
+      }
+      if (!cancelled) {
+        setChangedPages(matched);
+        setScanningChangedPages(false);
+        onChangedPagesChangeRef.current?.(matched, false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [doc, diffHighlights]);
+
+  const changedPageSet = useMemo(() => new Set(changedPages), [changedPages]);
+  const filteringChangedOnly =
+    Boolean(onlyChangedPages) && Boolean(diffHighlights && diffHighlights.length > 0);
+
+  const visiblePages = useMemo(() => {
+    if (!doc || numPages === 0) return [];
+    if (filteringChangedOnly) {
+      return scanningChangedPages ? [] : changedPages;
+    }
+    return Array.from({ length: numPages }, (_, i) => i + 1);
+  }, [doc, numPages, filteringChangedOnly, scanningChangedPages, changedPages]);
+
+  const visiblePagesKey = visiblePages.join(',');
+  const prevFilteringRef = useRef(filteringChangedOnly);
+
+  // Smoothly align scroll position when toggling "only changed pages" or fulfilling pending jumps
+  useEffect(() => {
+    const prevFiltering = prevFilteringRef.current;
+    prevFilteringRef.current = filteringChangedOnly;
+
+    if (!hostRef.current) return;
+
+    if (pendingScrollPageRef.current !== null) {
+      const target = pendingScrollPageRef.current;
+      const el = hostRef.current.querySelector<HTMLElement>(`[data-pdf-page="${target}"]`);
+      if (el) {
+        pendingScrollPageRef.current = null;
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        lastVisiblePageRef.current = target;
+        onCurrentPageChange?.(target);
+        return;
+      }
+    }
+
+    if (filteringChangedOnly && !prevFiltering) {
+      const scroller = hostRef.current.parentElement;
+      if (scroller) scroller.scrollTop = 0;
+      if (visiblePages.length > 0) {
+        lastVisiblePageRef.current = visiblePages[0];
+        onCurrentPageChange?.(visiblePages[0]);
+      }
+    } else if (!filteringChangedOnly && prevFiltering && visiblePages.length > 0) {
+      const keepPage = lastVisiblePageRef.current;
+      const el = hostRef.current.querySelector<HTMLElement>(`[data-pdf-page="${keepPage}"]`);
+      el?.scrollIntoView({ behavior: 'auto', block: 'start' });
+    } else if (
+      filteringChangedOnly &&
+      visiblePages.length > 0 &&
+      !visiblePages.includes(lastVisiblePageRef.current)
+    ) {
+      const scroller = hostRef.current.parentElement;
+      if (scroller) scroller.scrollTop = 0;
+      lastVisiblePageRef.current = visiblePages[0];
+      onCurrentPageChange?.(visiblePages[0]);
+    }
+  }, [filteringChangedOnly, visiblePagesKey, visiblePages, onCurrentPageChange]);
+
   // Scroll to requested page number
   useEffect(() => {
-    if (!jumpToPage || !hostRef.current) return;
+    const targetPage =
+      typeof jumpToPage === 'number'
+        ? jumpToPage
+        : jumpToPage && typeof jumpToPage === 'object'
+          ? jumpToPage.page
+          : null;
+    if (!targetPage || !hostRef.current) return;
+    if (filteringChangedOnly && !changedPageSet.has(targetPage)) {
+      pendingScrollPageRef.current = targetPage;
+      onExitChangedOnlyRef.current?.();
+      return;
+    }
     const pageEl = hostRef.current.querySelector<HTMLElement>(
-      `[data-pdf-page="${jumpToPage}"]`,
+      `[data-pdf-page="${targetPage}"]`,
     );
     if (pageEl) {
       pageEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      lastVisiblePageRef.current = targetPage;
+      onCurrentPageChange?.(targetPage);
     }
-  }, [jumpToPage]);
+  }, [jumpToPage, filteringChangedOnly, changedPageSet, onCurrentPageChange]);
 
   // Jump to page containing a clicked Outline section heading
   useEffect(() => {
@@ -439,19 +611,35 @@ export const PdfPreview: React.FC<Props> = ({
     (async () => {
       for (let p = 1; p <= doc.numPages; p += 1) {
         if (cancelled) return;
-        const page = await doc.getPage(p);
-        const tc = await page.getTextContent();
-        const joined = tc.items
-          .map((it) => ('str' in it ? it.str : ''))
-          .join(' ')
-          .toLowerCase()
-          .replace(/\s+/g, ' ');
+        const cached = pageTextCacheRef.current.get(p);
+        let joined: string;
+        if (cached) {
+          joined = cached.items
+            .map((it) => it.str)
+            .join(' ')
+            .toLowerCase()
+            .replace(/\s+/g, ' ');
+        } else {
+          const page = await doc.getPage(p);
+          const tc = await page.getTextContent();
+          joined = tc.items
+            .map((it) => ('str' in it ? it.str : ''))
+            .join(' ')
+            .toLowerCase()
+            .replace(/\s+/g, ' ');
+        }
         if (joined.includes(needle)) {
+          if (filteringChangedOnly && !changedPageSet.has(p)) {
+            pendingScrollPageRef.current = p;
+            onExitChangedOnlyRef.current?.();
+            return;
+          }
           const pageEl = hostRef.current?.querySelector<HTMLElement>(
             `[data-pdf-page="${p}"]`,
           );
           if (pageEl) {
             pageEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            lastVisiblePageRef.current = p;
             onCurrentPageChange?.(p);
           }
           return;
@@ -462,12 +650,12 @@ export const PdfPreview: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [jumpToHeading, doc, onCurrentPageChange]);
+  }, [jumpToHeading, doc, filteringChangedOnly, changedPageSet, onCurrentPageChange]);
 
   // Track visible page while scrolling
   useEffect(() => {
     const el = hostRef.current;
-    if (!el || !onCurrentPageChange || numPages === 0) return;
+    if (!el || !onCurrentPageChange || visiblePages.length === 0) return;
     const blocks = Array.from(el.querySelectorAll<HTMLElement>('[data-pdf-page]'));
     if (blocks.length === 0) return;
     const obs = new IntersectionObserver(
@@ -477,14 +665,17 @@ export const PdfPreview: React.FC<Props> = ({
           .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
         if (visible[0]) {
           const p = Number(visible[0].target.getAttribute('data-pdf-page') || 1);
-          if (p > 0) onCurrentPageChange(p);
+          if (p > 0) {
+            lastVisiblePageRef.current = p;
+            onCurrentPageChange(p);
+          }
         }
       },
       { threshold: [0.15, 0.4, 0.7] },
     );
     blocks.forEach((b) => obs.observe(b));
     return () => obs.disconnect();
-  }, [numPages, onCurrentPageChange]);
+  }, [visiblePagesKey, visiblePages.length, onCurrentPageChange]);
 
   const effectiveScale =
     zoom === 'fit'
@@ -494,6 +685,8 @@ export const PdfPreview: React.FC<Props> = ({
   useEffect(() => {
     onEffectiveScaleChange?.(effectiveScale);
   }, [effectiveScale, onEffectiveScaleChange]);
+
+  const activeDiffHighlights = showDiffHighlights ? diffHighlights : undefined;
 
   return (
     <div ref={hostRef} className="pdf-pages-host" onMouseUp={onMouseUp}>
@@ -506,9 +699,25 @@ export const PdfPreview: React.FC<Props> = ({
       {error && !loading && (
         <div className="pdf-status-card pdf-status-error">{error}</div>
       )}
+      {doc && !error && filteringChangedOnly && scanningChangedPages && (
+        <div className="pdf-status-card">
+          <Loader2 size={16} className="spin-icon" />
+          <span>正在扫描包含 PR 改动的页面...</span>
+        </div>
+      )}
+      {doc && !error && filteringChangedOnly && !scanningChangedPages && visiblePages.length === 0 && (
+        <div className="pdf-status-card pdf-changed-empty">
+          <span>未在 PDF 正文中匹配到改动页（可能仅包含删除、注释或源码格式调整）</span>
+          {onExitChangedOnly && (
+            <button className="btn btn-sm btn-primary" onClick={onExitChangedOnly}>
+              显示全部 {numPages} 页
+            </button>
+          )}
+        </div>
+      )}
       {doc &&
         !error &&
-        Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
+        visiblePages.map((pageNum, idx) => (
           <PdfPageView
             key={`${pdfUrl}-${pageNum}`}
             doc={doc}
@@ -517,8 +726,15 @@ export const PdfPreview: React.FC<Props> = ({
             scale={effectiveScale}
             dpr={dpr}
             defaultSize={baseSize}
+            initiallyVisible={idx < 3}
+            hasChanges={changedPageSet.has(pageNum)}
+            changedOrder={
+              filteringChangedOnly
+                ? { index: idx + 1, total: visiblePages.length }
+                : undefined
+            }
             stagedAnnotations={stagedAnnotations}
-            diffHighlights={diffHighlights}
+            diffHighlights={activeDiffHighlights}
           />
         ))}
     </div>
