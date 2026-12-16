@@ -67,6 +67,12 @@ export const api = {
   listRepos: (conn: GiteaConnection) =>
     apiFetch<{ repos: GiteaRepo[] }>('/repos', conn),
 
+  getRepo: (conn: GiteaConnection, owner: string, repo: string) =>
+    apiFetch<{ repo: GiteaRepo }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+      conn,
+    ),
+
   listBranches: (conn: GiteaConnection, owner: string, repo: string) =>
     apiFetch<{ branches: GiteaBranch[] }>(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`,

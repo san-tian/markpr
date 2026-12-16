@@ -42,6 +42,7 @@ pub fn build_router(config: AppConfig) -> Router {
         .route("/config", get(public_config))
         .route("/me", get(me))
         .route("/repos", get(list_repos))
+        .route("/repos/{owner}/{repo}", get(get_repo))
         .route("/render", post(render_preview))
         .route("/diff", post(diff_raw))
         .route("/repos/{owner}/{repo}/branches", get(list_branches))
@@ -227,6 +228,16 @@ async fn list_repos(State(state): State<AppState>, headers: HeaderMap) -> Result
     let client = client_from_headers(&state, &headers)?;
     let repos = client.list_repos().await?;
     Ok(Json(json!({ "repos": repos })))
+}
+
+async fn get_repo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo)): Path<(String, String)>,
+) -> Result<Json<Value>> {
+    let client = client_from_headers(&state, &headers)?;
+    let info = client.get_repo(&owner, &repo).await?;
+    Ok(Json(json!({ "repo": info })))
 }
 
 #[derive(Deserialize)]

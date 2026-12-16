@@ -14,8 +14,8 @@ pub async fn serve_static(uri: Uri) -> Response {
         return asset_response(candidate, file.data.into_owned());
     }
 
-    // SPA fallback for client-side routes
-    if !candidate.starts_with("api/") {
+    // SPA fallback for client-side routes (skip missing API endpoints & static asset chunks)
+    if !candidate.starts_with("api/") && !candidate.starts_with("assets/") {
         if let Some(index) = StaticAssets::get("index.html") {
             return asset_response("index.html", index.data.into_owned());
         }

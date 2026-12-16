@@ -95,6 +95,21 @@ pub async fn run_pr(action: PrCommands) -> Result<()> {
                 .create_pull(&owner, &repo, &title, &body, &head, &base)
                 .await?;
             println!("Opened PR #{}: {} ({})", pr.number, pr.title, pr.html_url);
+            if let Ok(markpr_url) = std::env::var("MARKPR_URL") {
+                let base_url = markpr_url.trim().trim_end_matches('/');
+                if !base_url.is_empty() {
+                    let enc_owner = urlencoding::encode(&owner);
+                    let enc_repo = urlencoding::encode(&repo);
+                    println!(
+                        "MarkPR Diff:    {base_url}/{enc_owner}/{enc_repo}/pulls/{}",
+                        pr.number
+                    );
+                    println!(
+                        "MarkPR Preview: {base_url}/{enc_owner}/{enc_repo}/pulls/{}/preview",
+                        pr.number
+                    );
+                }
+            }
             Ok(())
         }
     }

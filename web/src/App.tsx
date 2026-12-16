@@ -19,6 +19,7 @@ import {
   Pencil,
   RefreshCw,
   Save,
+  Share2,
   Sun,
 } from 'lucide-react';
 import { api } from './api';
@@ -33,13 +34,15 @@ import { MarkdownReader } from './components/MarkdownReader';
 import { NewFileModal } from './components/NewFileModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar, type SidebarTab } from './components/Sidebar';
+import { copyTextToClipboard } from './utils/clipboard';
 import { isHtmlPath } from './utils/htmlPreview';
 import {
-  buildLocationSearch,
+  buildAbsoluteLocationUrl,
+  buildLocationUrl,
   formatDocumentTitle,
   loadLastLocation,
   loadRepoLastLocation,
-  parseLocationFromSearch,
+  parseLocationFromUrl,
   saveLastLocation,
   type CenterMode,
   type NavLocation,
@@ -154,9 +157,6 @@ export default function App() {
   const [loadingFile, setLoadingFile] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [navigating, setNavigating] = useState(false);
-  const initialUrlLocationRef = useRef<NavLocation | null>(
-    typeof window !== 'undefined' ? parseLocationFromSearch(window.location.search) : null,
-  );
   const lastSyncedNavKeyRef = useRef<string>('');
   const applyingPopstateRef = useRef(false);
   const pendingRevealPathRef = useRef<string | null>(null);
@@ -438,9 +438,11 @@ export default function App() {
         try {
           const detail = await api.getPullDetail(c, repo.owner.login, repo.name, target.pr);
           if (navSeqRef.current !== opts.seq) return;
+          const targetBase = target.base || '';
+          const targetSplit = Boolean(target.split) && (target.mode ?? 'diff') === 'diff';
           setActivePrDetail(detail);
-          setRoundBaseSha('');
-          setPrSplitPreview(false);
+          setRoundBaseSha(targetBase);
+          setPrSplitPreview(targetSplit);
           setSidebarTab('pulls');
           const targetPath =
             (target.path &&
@@ -452,18 +454,33 @@ export default function App() {
               ?.filename ||
             detail.files[0]?.filename;
           if (targetPath) {
-            const ok = await openPrFile(repo, detail, targetPath, undefined, true, {
-              silent: !opts.fromUrl,
-              connOverride: c,
-            });
+            const ok = await openPrFile(
+              repo,
+              detail,
+              targetPath,
+              targetBase || undefined,
+              true,
+              {
+                silent: !opts.fromUrl,
+                connOverride: c,
+              },
+            );
             if (ok && navSeqRef.current === opts.seq) {
-              setMode(target.mode ?? 'diff');
+              const resolvedMode = target.mode ?? 'diff';
+              setMode(resolvedMode);
+              if (target.line) {
+                if (resolvedMode === 'edit') {
+                  setJumpToLine(target.line);
+                } else {
+                  setFocusedLine(target.line);
+                }
+              }
             }
           } else {
             setActiveFilePath(null);
             setFileData(null);
             setPullDiff(null);
-            setMode('diff');
+            setMode(target.mode ?? 'diff');
             await loadAnnotations(repo, null, detail.pr.number, undefined, c);
           }
           return;
@@ -477,6 +494,7 @@ export default function App() {
 
       setActivePrDetail(null);
       setPullDiff(null);
+      setRoundBaseSha('');
       setPrSplitPreview(false);
       setSidebarTab('files');
 
@@ -489,7 +507,15 @@ export default function App() {
         });
         if (navSeqRef.current !== opts.seq) return;
         if (ok) {
-          setMode(target.mode === 'edit' ? 'edit' : 'read');
+          const resolvedMode = target.mode === 'edit' ? 'edit' : 'read';
+          setMode(resolvedMode);
+          if (target.line) {
+            if (resolvedMode === 'edit') {
+              setJumpToLine(target.line);
+            } else {
+              setFocusedLine(target.line);
+            }
+          }
           return;
         }
         pendingRevealPathRef.current = null;
@@ -511,24 +537,60 @@ export default function App() {
     const seq = ++navSeqRef.current;
     (async () => {
       try {
-        const { repos: list } = await api.listRepos(conn);
+        const { repos: fetchedList } = await api.listRepos(conn);
         if (cancelled || navSeqRef.current !== seq) return;
+
+        let list = fetchedList;
+        const urlTarget =
+          typeof window !== 'undefined'
+            ? parseLocationFromUrl(
+                window.location.pathname,
+                window.location.search,
+                window.location.hash,
+              )
+            : null;
+        const fallbackTarget = urlTarget ?? loadLastLocation();
+        const desiredRepoFull = fallbackTarget?.repo || localStorage.getItem(STORAGE_REPO_KEY);
+
+        let pick = desiredRepoFull
+          ? list.find((r) => r.full_name.toLowerCase() === desiredRepoFull.toLowerCase())
+          : undefined;
+
+        // If user navigated via direct URL to an accessible repo not in the first page of /user/repos, fetch it directly
+        if (!pick && urlTarget && urlTarget.repo.includes('/')) {
+          const [owner, name] = urlTarget.repo.split('/');
+          if (owner && name) {
+            try {
+              const direct = await api.getRepo(conn, owner, name);
+              if (cancelled || navSeqRef.current !== seq) return;
+              pick = direct.repo;
+              if (!list.some((r) => r.full_name.toLowerCase() === direct.repo.full_name.toLowerCase())) {
+                list = [direct.repo, ...list];
+              }
+            } catch {
+              notify(`无法访问 URL 指定的仓库 ${urlTarget.repo}`, 'error');
+            }
+          }
+        }
+
         setRepos(list);
-        if (list.length > 0) {
-          const urlTarget = initialUrlLocationRef.current;
-          initialUrlLocationRef.current = null;
-          const fallbackTarget = urlTarget ?? loadLastLocation();
-          const savedFull = fallbackTarget?.repo || localStorage.getItem(STORAGE_REPO_KEY);
-          const pick = list.find((r) => r.full_name === savedFull) || list[0];
+        if (!pick && list.length > 0) {
+          pick = list[0];
+        }
+
+        if (pick) {
           setSelectedRepo(pick);
 
           let targetForRepo: NavLocation | null = null;
           let fromUrl = false;
-          if (urlTarget && urlTarget.repo === pick.full_name) {
-            targetForRepo = urlTarget;
+          if (urlTarget && urlTarget.repo.toLowerCase() === pick.full_name.toLowerCase()) {
+            targetForRepo = { ...urlTarget, repo: pick.full_name };
             fromUrl = true;
-          } else if (fallbackTarget && fallbackTarget.repo === pick.full_name) {
-            targetForRepo = fallbackTarget;
+          } else if (
+            fallbackTarget &&
+            fallbackTarget.repo.toLowerCase() === pick.full_name.toLowerCase()
+          ) {
+            targetForRepo = { ...fallbackTarget, repo: pick.full_name };
           } else {
             const perRepo = loadRepoLastLocation(pick.full_name);
             if (perRepo) {
@@ -553,7 +615,7 @@ export default function App() {
     };
   }, [user, conn, restoreLocationInRepo, notify]);
 
-  // Keep browser URL, document title, and localStorage synchronized with active file/PR
+  // Keep browser URL (clean canonical path), document title, and localStorage synchronized
   useEffect(() => {
     if (!hydrated || navigating || !selectedRepo) return;
 
@@ -563,38 +625,57 @@ export default function App() {
       path: activeFilePath || undefined,
       pr: activePrDetail ? activePrDetail.pr.number : undefined,
       mode,
+      split: activePrDetail && mode === 'diff' && prSplitPreview ? true : undefined,
+      base: activePrDetail && roundBaseSha ? roundBaseSha : undefined,
     };
 
     saveLastLocation(nextLoc);
     localStorage.setItem(STORAGE_REPO_KEY, selectedRepo.full_name);
     document.title = formatDocumentTitle(nextLoc);
 
-    const nextSearch = buildLocationSearch(nextLoc);
-    const navIdentity = `${nextLoc.repo}|${nextLoc.pr ?? ''}|${nextLoc.ref ?? ''}|${nextLoc.path ?? ''}`;
+    const nextUrl = buildLocationUrl(nextLoc);
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    const navIdentity = `${nextLoc.repo}|${nextLoc.pr ?? ''}|${nextLoc.ref ?? ''}|${nextLoc.path ?? ''}|${nextLoc.mode ?? ''}|${nextLoc.split ? '1' : '0'}`;
 
-    if (window.location.search !== nextSearch) {
+    if (currentUrl !== nextUrl) {
       if (
         applyingPopstateRef.current ||
         !lastSyncedNavKeyRef.current ||
         lastSyncedNavKeyRef.current === navIdentity
       ) {
-        window.history.replaceState(null, '', `${window.location.pathname}${nextSearch}`);
+        window.history.replaceState(null, '', nextUrl);
       } else {
-        window.history.pushState(null, '', `${window.location.pathname}${nextSearch}`);
+        window.history.pushState(null, '', nextUrl);
       }
     }
     lastSyncedNavKeyRef.current = navIdentity;
     applyingPopstateRef.current = false;
-  }, [hydrated, navigating, selectedRepo, currentBranch, activeFilePath, activePrDetail, mode]);
+  }, [
+    hydrated,
+    navigating,
+    selectedRepo,
+    currentBranch,
+    activeFilePath,
+    activePrDetail,
+    mode,
+    prSplitPreview,
+    roundBaseSha,
+  ]);
 
-  // Support browser Back / Forward navigation across visited files, branches, repos, and PRs
+  // Support browser Back / Forward navigation across visited files, branches, repos, and PR views
   useEffect(() => {
     if (!hydrated || !user || repos.length === 0) return;
 
     const onPopState = () => {
-      const target = parseLocationFromSearch(window.location.search);
+      const target = parseLocationFromUrl(
+        window.location.pathname,
+        window.location.search,
+        window.location.hash,
+      );
       if (!target) return;
-      const targetRepo = repos.find((r) => r.full_name === target.repo);
+      const targetRepo = repos.find(
+        (r) => r.full_name.toLowerCase() === target.repo.toLowerCase(),
+      );
       if (!targetRepo) return;
 
       const seq = ++navSeqRef.current;
@@ -610,30 +691,68 @@ export default function App() {
             setTreeContextKey('');
             setActivePrDetail(null);
             setPullDiff(null);
+            setRoundBaseSha('');
+            setPrSplitPreview(false);
             setActiveFilePath(null);
             setFileData(null);
             setAnnotations([]);
-            await restoreLocationInRepo(conn, targetRepo, target, { fromUrl: true, seq });
+            await restoreLocationInRepo(
+              conn,
+              targetRepo,
+              { ...target, repo: targetRepo.full_name },
+              { fromUrl: true, seq },
+            );
             return;
           }
 
           if (target.pr) {
-            await restoreLocationInRepo(conn, targetRepo, target, { fromUrl: true, seq });
+            const targetMode = target.mode ?? 'diff';
+            const targetSplit = Boolean(target.split) && targetMode === 'diff';
+            const targetBase = target.base || '';
+            const samePrSameFileSameBase =
+              activePrDetail?.pr.number === target.pr &&
+              (!target.path || target.path === activeFilePath) &&
+              targetBase === roundBaseSha;
+
+            if (samePrSameFileSameBase) {
+              setPrSplitPreview(targetSplit);
+              setMode(targetMode);
+              if (target.line) setFocusedLine(target.line);
+              return;
+            }
+
+            await restoreLocationInRepo(
+              conn,
+              targetRepo,
+              { ...target, repo: targetRepo.full_name },
+              { fromUrl: true, seq },
+            );
             return;
           }
 
           const desiredBranch = target.ref || currentBranch || targetRepo.default_branch || 'main';
           if (desiredBranch !== currentBranch || activePrDetail) {
-            await restoreLocationInRepo(conn, targetRepo, target, { fromUrl: true, seq });
+            await restoreLocationInRepo(
+              conn,
+              targetRepo,
+              { ...target, repo: targetRepo.full_name },
+              { fromUrl: true, seq },
+            );
             return;
           }
 
           if (target.path) {
+            if (target.path === activeFilePath) {
+              setMode(target.mode === 'edit' ? 'edit' : 'read');
+              if (target.line) setFocusedLine(target.line);
+              return;
+            }
             const ok = await openFile(targetRepo, target.path, desiredBranch, undefined, {
               reveal: true,
             });
             if (ok && navSeqRef.current === seq) {
               setMode(target.mode === 'edit' ? 'edit' : 'read');
+              if (target.line) setFocusedLine(target.line);
             }
           } else {
             setActiveFilePath(null);
@@ -659,6 +778,8 @@ export default function App() {
     selectedRepo,
     currentBranch,
     activePrDetail,
+    activeFilePath,
+    roundBaseSha,
     conn,
     restoreLocationInRepo,
     openFile,
@@ -1420,6 +1541,39 @@ export default function App() {
     }
   };
 
+  const handleCopyCurrentUrl = async () => {
+    if (!selectedRepo) return;
+    const url = buildAbsoluteLocationUrl({
+      repo: selectedRepo.full_name,
+      ref: activePrDetail ? undefined : currentBranch || undefined,
+      path: activeFilePath || undefined,
+      pr: activePrDetail ? activePrDetail.pr.number : undefined,
+      mode,
+      split: activePrDetail && mode === 'diff' && prSplitPreview ? true : undefined,
+      base: activePrDetail && roundBaseSha ? roundBaseSha : undefined,
+    });
+    const ok = await copyTextToClipboard(url);
+    notify(ok ? '已复制当前页面直达链接' : '复制失败，请从地址栏手动复制', ok ? 'success' : 'error');
+  };
+
+  const handleCopyPrPreviewUrl = async () => {
+    if (!selectedRepo || !activePrDetail) return;
+    const url = buildAbsoluteLocationUrl({
+      repo: selectedRepo.full_name,
+      pr: activePrDetail.pr.number,
+      path: activeFilePath || undefined,
+      mode: 'read',
+      base: roundBaseSha || undefined,
+    });
+    const ok = await copyTextToClipboard(url);
+    notify(
+      ok
+        ? `已复制 PR #${activePrDetail.pr.number} 完整预览直达链接`
+        : '复制失败，请从地址栏手动复制',
+      ok ? 'success' : 'error',
+    );
+  };
+
   const activeDiffResult: DiffResult | null =
     draftDiff ?? pullDiff?.diff ?? null;
   const activePreviewHighlights =
@@ -1500,6 +1654,15 @@ export default function App() {
           {isDirty && (
             <button className="btn btn-primary btn-sm" onClick={() => setCommitModalMode('pr')}>
               <Save size={13} /> 保存 / 提交
+            </button>
+          )}
+          {selectedRepo && (
+            <button
+              className="btn btn-sm btn-ghost"
+              onClick={() => void handleCopyCurrentUrl()}
+              title="复制当前页面直达 URL（支持直接打开对应文档或 PR 视图）"
+            >
+              <Share2 size={12} /> 复制链接
             </button>
           )}
           {fileData?.file.html_url && (
@@ -1709,6 +1872,13 @@ export default function App() {
                     <Columns2 size={12} /> 分屏
                   </button>
                 </div>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => void handleCopyPrPreviewUrl()}
+                  title="复制此 PR 完整预览直达链接（打开即进入 PR 完整预览）"
+                >
+                  <Share2 size={12} /> 预览链接
+                </button>
                 <button
                   className="btn btn-sm btn-icon"
                   onClick={() => void refreshActivePr()}

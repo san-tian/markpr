@@ -57,7 +57,11 @@ When writing or editing Markdown (`.md`) or LaTeX (`.tex`) prose for MarkPR revi
      --title "docs: <concise PR title>" \
      --body "<what changed and what to review>"
    ```
-5. Share the PR number and the MarkPR Web UI link (`$MARKPR_URL`) so the user can review Rendered Diffs and highlight-annotate directly in the browser.
+5. Share the PR number and direct MarkPR Web UI links so the user can jump straight to the PR Diff or Full Preview in the browser:
+   - PR Diff: `$MARKPR_URL/<owner>/<repo>/pulls/<PR_NUMBER>`
+   - PR Full Preview: `$MARKPR_URL/<owner>/<repo>/pulls/<PR_NUMBER>/preview`
+   - PR Split (Diff + Preview): `$MARKPR_URL/<owner>/<repo>/pulls/<PR_NUMBER>/split`
+   - Specific file in PR Preview: `$MARKPR_URL/<owner>/<repo>/pulls/<PR_NUMBER>/preview/<path/to/doc.md>`
 
 ## Workflow 2: Fetch & Address User Annotations (Review Loop)
 
