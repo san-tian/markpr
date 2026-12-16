@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
   CircleDot,
+  Crosshair,
   FileCode2,
   FilePlus2,
   FileText,
@@ -11,9 +12,11 @@ import {
   GitBranch,
   GitPullRequest,
   Globe,
+  Keyboard,
   ListTree,
   RefreshCw,
   Search,
+  X,
 } from 'lucide-react';
 import type {
   GiteaBranch,
@@ -24,6 +27,12 @@ import type {
   TocEntry,
   TreeEntry,
 } from '../types';
+import {
+  formatShortcutLabel,
+  getAncestorDirs,
+  type ShortcutMap,
+  type TreeExpandLevel,
+} from '../utils/shortcuts';
 
 export type SidebarTab = 'files' | 'toc' | 'pulls' | 'issues';
 
@@ -52,6 +61,15 @@ interface Props {
   onTabChange: (tab: SidebarTab) => void;
   onRefresh: () => void;
   loading: boolean;
+  collapsedDirs: Record<string, boolean>;
+  activeTreeLevel: TreeExpandLevel | null;
+  onToggleDir: (path: string, recursive: boolean) => void;
+  onApplyTreeLevel: (level: TreeExpandLevel) => void;
+  onRevealActiveFile: () => void;
+  revealNonce: number;
+  focusSearchNonce: number;
+  shortcuts: ShortcutMap;
+  onOpenShortcuts: () => void;
 }
 
 interface TreeNode {
@@ -148,9 +166,45 @@ export const Sidebar: React.FC<Props> = ({
   onTabChange,
   onRefresh,
   loading,
+  collapsedDirs,
+  activeTreeLevel,
+  onToggleDir,
+  onApplyTreeLevel,
+  onRevealActiveFile,
+  revealNonce,
+  focusSearchNonce,
+  shortcuts,
+  onOpenShortcuts,
 }) => {
   const [filter, setFilter] = useState('');
-  const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const treeScrollRef = useRef<HTMLDivElement>(null);
+
+  const activeAncestorSet = useMemo(
+    () => new Set(activeFilePath ? getAncestorDirs(activeFilePath) : []),
+    [activeFilePath],
+  );
+
+  useEffect(() => {
+    if (!focusSearchNonce) return;
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }, [focusSearchNonce]);
+
+  useEffect(() => {
+    if (!revealNonce || !activeFilePath) return;
+    const timer = window.setTimeout(() => {
+      const container = treeScrollRef.current;
+      if (!container) return;
+      const activeEl = container.querySelector<HTMLElement>('.tree-row.active');
+      if (activeEl) {
+        activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        activeEl.classList.add('flash-highlight');
+        window.setTimeout(() => activeEl.classList.remove('flash-highlight'), 1400);
+      }
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [revealNonce, activeFilePath]);
 
   const filteredTree = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -160,25 +214,23 @@ export const Sidebar: React.FC<Props> = ({
       .map((e) => ({ name: e.path, path: e.path, isDir: false, children: [] }));
   }, [tree, filter]);
 
-  const toggleDir = (path: string) => {
-    setCollapsedDirs((prev) => ({ ...prev, [path]: !prev[path] }));
-  };
-
   const renderNodes = (nodes: TreeNode[], depth = 0): React.ReactNode => {
     return nodes.map((node) => {
       if (node.isDir) {
         const collapsed = !!collapsedDirs[node.path];
+        const hasActiveChild = collapsed && activeAncestorSet.has(node.path);
         return (
           <div key={node.path}>
             <button
-              className="tree-row"
+              className={`tree-row ${hasActiveChild ? 'has-active-child' : ''}`}
               style={{ paddingLeft: 8 + depth * 14 }}
-              onClick={() => toggleDir(node.path)}
-              title={node.path}
+              onClick={(e) => onToggleDir(node.path, e.altKey)}
+              title={`${node.path}（按住 Alt 点击可递归展开/收起子目录）`}
             >
-              {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-              {collapsed ? <Folder size={14} /> : <FolderOpen size={14} />}
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{node.name}</span>
+              {collapsed ? <ChevronRight size={13} style={{ flexShrink: 0 }} /> : <ChevronDown size={13} style={{ flexShrink: 0 }} />}
+              {collapsed ? <Folder size={14} style={{ flexShrink: 0 }} /> : <FolderOpen size={14} style={{ flexShrink: 0 }} />}
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>{node.name}</span>
+              {hasActiveChild && <span className="tree-active-dot" title="当前打开的文档在此目录内" />}
             </button>
             {!collapsed && renderNodes(node.children, depth + 1)}
           </div>
@@ -307,7 +359,7 @@ export const Sidebar: React.FC<Props> = ({
       {/* Files Tab */}
       {activeTab === 'files' && (
         <>
-          <div style={{ padding: '8px 8px 4px' }}>
+          <div className="sidebar-files-controls">
             <div style={{ position: 'relative' }}>
               <Search
                 size={13}
@@ -317,18 +369,115 @@ export const Sidebar: React.FC<Props> = ({
                   top: '50%',
                   transform: 'translateY(-50%)',
                   color: 'var(--text-muted)',
+                  pointerEvents: 'none',
                 }}
               />
               <input
+                ref={searchInputRef}
                 className="text-input"
-                style={{ paddingLeft: 28 }}
-                placeholder="筛选文档路径..."
+                style={{ paddingLeft: 28, paddingRight: filter ? 26 : 10 }}
+                placeholder={`筛选文档路径... (${formatShortcutLabel(shortcuts.focusSearch)})`}
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    if (filter) {
+                      setFilter('');
+                    } else {
+                      e.currentTarget.blur();
+                    }
+                  }
+                }}
               />
+              {filter && (
+                <button
+                  type="button"
+                  className="tree-search-clear"
+                  onClick={() => setFilter('')}
+                  title="清空筛选"
+                >
+                  <X size={12} />
+                </button>
+              )}
             </div>
+
+            {!filter.trim() && (
+              <div className="tree-level-bar">
+                <div className="tree-level-group" role="group" aria-label="目录展开层级">
+                  <button
+                    type="button"
+                    className={`tree-level-btn ${activeTreeLevel === 0 ? 'active' : ''}`}
+                    onClick={() => onApplyTreeLevel(0)}
+                    title={`全部收起，仅显示根目录 (${formatShortcutLabel(shortcuts.collapseAll)})`}
+                  >
+                    收起
+                  </button>
+                  <button
+                    type="button"
+                    className={`tree-level-btn ${activeTreeLevel === 1 ? 'active' : ''}`}
+                    onClick={() => onApplyTreeLevel(1)}
+                    title={`展开至 1 级目录 (${formatShortcutLabel(shortcuts.expand1)})`}
+                  >
+                    1
+                  </button>
+                  <button
+                    type="button"
+                    className={`tree-level-btn ${activeTreeLevel === 2 ? 'active' : ''}`}
+                    onClick={() => onApplyTreeLevel(2)}
+                    title={`展开至 2 级目录 (${formatShortcutLabel(shortcuts.expand2)})`}
+                  >
+                    2
+                  </button>
+                  <button
+                    type="button"
+                    className={`tree-level-btn ${activeTreeLevel === 3 ? 'active' : ''}`}
+                    onClick={() => onApplyTreeLevel(3)}
+                    title={`展开至 3 级目录 (${formatShortcutLabel(shortcuts.expand3)})`}
+                  >
+                    3
+                  </button>
+                  <button
+                    type="button"
+                    className={`tree-level-btn ${activeTreeLevel === 4 ? 'active' : ''}`}
+                    onClick={() => onApplyTreeLevel(4)}
+                    title={`展开至 4 级目录 (${formatShortcutLabel(shortcuts.expand4)})`}
+                  >
+                    4
+                  </button>
+                  <button
+                    type="button"
+                    className={`tree-level-btn ${activeTreeLevel === 'all' ? 'active' : ''}`}
+                    onClick={() => onApplyTreeLevel('all')}
+                    title={`全部展开 (${formatShortcutLabel(shortcuts.expandAll)})`}
+                  >
+                    全
+                  </button>
+                </div>
+
+                <div className="tree-level-actions">
+                  {activeFilePath && (
+                    <button
+                      type="button"
+                      className="tree-mini-btn"
+                      onClick={onRevealActiveFile}
+                      title={`展开并定位当前文档 (${formatShortcutLabel(shortcuts.revealActive)})`}
+                    >
+                      <Crosshair size={12} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="tree-mini-btn"
+                    onClick={onOpenShortcuts}
+                    title={`快捷键与默认展开设置 (${formatShortcutLabel(shortcuts.openHelp)})`}
+                  >
+                    <Keyboard size={12} />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-          <div className="sidebar-scroll">
+          <div className="sidebar-scroll" ref={treeScrollRef}>
             {filteredTree.length === 0 ? (
               <div style={{ padding: 16, fontSize: 12.5, color: 'var(--text-muted)', textAlign: 'center' }}>
                 {loading ? '加载目录树...' : '当前目录为空，点击右上角「新建」创建第一篇文档'}

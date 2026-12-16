@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -10,6 +10,7 @@ import {
   FileDiff,
   GitMerge,
   GitPullRequest,
+  Keyboard,
   Link2,
   MessageSquareWarning,
   Moon,
@@ -30,8 +31,24 @@ import { LatexReader } from './components/LatexReader';
 import { MarkdownEditor } from './components/MarkdownEditor';
 import { MarkdownReader } from './components/MarkdownReader';
 import { NewFileModal } from './components/NewFileModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar, type SidebarTab } from './components/Sidebar';
 import { isHtmlPath } from './utils/htmlPreview';
+import {
+  buildCollapsedMapForLevel,
+  dirDepth,
+  formatLevelLabel,
+  formatShortcutLabel,
+  getAncestorDirs,
+  isEditableTarget,
+  loadDefaultTreeLevel,
+  loadShortcuts,
+  matchShortcutAction,
+  saveDefaultTreeLevel,
+  saveShortcuts,
+  type ShortcutMap,
+  type TreeExpandLevel,
+} from './utils/shortcuts';
 import type {
   DiffResult,
   FileResponse,
@@ -90,12 +107,27 @@ export default function App() {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files');
   const [mode, setMode] = useState<CenterMode>('read');
 
+  // Tree collapse/expand & customizable keyboard shortcuts
+  const [shortcuts, setShortcuts] = useState<ShortcutMap>(() => loadShortcuts());
+  const [defaultTreeLevel, setDefaultTreeLevel] = useState<TreeExpandLevel>(() =>
+    loadDefaultTreeLevel(),
+  );
+  const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
+  const [activeTreeLevel, setActiveTreeLevel] = useState<TreeExpandLevel | null>(() =>
+    loadDefaultTreeLevel(),
+  );
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [revealNonce, setRevealNonce] = useState(0);
+  const [focusSearchNonce, setFocusSearchNonce] = useState(0);
+  const initializedTreeKeyRef = useRef<string>('');
+
   // Repo state
   const [repos, setRepos] = useState<GiteaRepo[]>([]);
   const [selectedRepo, setSelectedRepo] = useState<GiteaRepo | null>(null);
   const [branches, setBranches] = useState<GiteaBranch[]>([]);
   const [currentBranch, setCurrentBranch] = useState<string>('main');
   const [tree, setTree] = useState<TreeEntry[]>([]);
+  const [treeContextKey, setTreeContextKey] = useState<string>('');
   const [pulls, setPulls] = useState<GiteaPullRequest[]>([]);
   const [issues, setIssues] = useState<GiteaIssue[]>([]);
   const [loadingRepo, setLoadingRepo] = useState(false);
@@ -203,8 +235,10 @@ export default function App() {
           api.listIssues(c, owner, name, 'open'),
         ]);
         setBranches(brRes.branches);
-        setCurrentBranch(treeRes.ref || targetBranch);
+        const resolvedBranch = treeRes.ref || targetBranch;
+        setCurrentBranch(resolvedBranch);
         setTree(treeRes.entries);
+        setTreeContextKey(`${repo.full_name}:${resolvedBranch}`);
         setPulls(prRes.pulls);
         setIssues(issRes.issues);
       } catch (err) {
@@ -323,6 +357,8 @@ export default function App() {
   const handleSelectRepo = async (repo: GiteaRepo) => {
     setSelectedRepo(repo);
     localStorage.setItem(STORAGE_REPO_KEY, repo.full_name);
+    setTree([]);
+    setTreeContextKey('');
     setActivePrDetail(null);
     setPullDiff(null);
     setActiveFilePath(null);
@@ -339,6 +375,7 @@ export default function App() {
     try {
       const treeRes = await api.getTree(conn, selectedRepo.owner.login, selectedRepo.name, branch);
       setTree(treeRes.entries);
+      setTreeContextKey(`${selectedRepo.full_name}:${treeRes.ref || branch}`);
       if (activeFilePath) {
         await openFile(selectedRepo, activeFilePath, branch);
       }
@@ -484,6 +521,228 @@ export default function App() {
     },
     [selectedRepo, activePrDetail, openPrFile, roundBaseSha, openFile, currentBranch],
   );
+
+  // All directory paths in current repo tree (including implicit parent dirs of blobs)
+  const allDirPaths = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of tree) {
+      if (e.type === 'tree') {
+        set.add(e.path);
+      }
+      for (const anc of getAncestorDirs(e.path)) {
+        set.add(anc);
+      }
+    }
+    return Array.from(set);
+  }, [tree]);
+
+  // Apply default tree expand level whenever switching repo/branch (bound atomically to treeContextKey)
+  useEffect(() => {
+    if (!treeContextKey) return;
+    if (initializedTreeKeyRef.current === treeContextKey) return;
+    initializedTreeKeyRef.current = treeContextKey;
+    setCollapsedDirs(buildCollapsedMapForLevel(allDirPaths, defaultTreeLevel));
+    setActiveTreeLevel(defaultTreeLevel);
+  }, [treeContextKey, allDirPaths, defaultTreeLevel]);
+
+  const applyTreeLevel = useCallback(
+    (level: TreeExpandLevel, opts?: { silent?: boolean }) => {
+      setCollapsedDirs(buildCollapsedMapForLevel(allDirPaths, level));
+      setActiveTreeLevel(level);
+      if (!opts?.silent) {
+        notify(`左侧目录：${formatLevelLabel(level)}`, 'info');
+      }
+    },
+    [allDirPaths, notify],
+  );
+
+  const stepTreeLevel = useCallback(
+    (delta: 1 | -1) => {
+      const maxDirDepth = allDirPaths.reduce((m, p) => Math.max(m, dirDepth(p)), -1);
+      if (maxDirDepth < 0) {
+        notify('当前仓库没有可展开的子目录', 'info');
+        return;
+      }
+      const maxExpandLevel = maxDirDepth + 1;
+      let currentLevel: number;
+      if (activeTreeLevel === 'all') {
+        currentLevel = maxExpandLevel;
+      } else if (typeof activeTreeLevel === 'number') {
+        currentLevel = Math.min(activeTreeLevel, maxExpandLevel);
+      } else {
+        let maxOpenDepth = -1;
+        for (const p of allDirPaths) {
+          if (!collapsedDirs[p]) {
+            maxOpenDepth = Math.max(maxOpenDepth, dirDepth(p));
+          }
+        }
+        currentLevel = maxOpenDepth < 0 ? 0 : maxOpenDepth + 1;
+      }
+
+      const next = Math.max(0, Math.min(maxExpandLevel, currentLevel + delta));
+      if (next >= maxExpandLevel) {
+        applyTreeLevel('all');
+      } else if (next === 0 || next === 1 || next === 2 || next === 3 || next === 4) {
+        applyTreeLevel(next);
+      } else {
+        const map: Record<string, boolean> = {};
+        for (const p of allDirPaths) {
+          if (dirDepth(p) >= next) map[p] = true;
+        }
+        setCollapsedDirs(map);
+        setActiveTreeLevel(null);
+        notify(`左侧目录：展开至 ${next} 级`, 'info');
+      }
+    },
+    [allDirPaths, activeTreeLevel, collapsedDirs, applyTreeLevel, notify],
+  );
+
+  const handleToggleDir = useCallback(
+    (path: string, recursive: boolean) => {
+      setActiveTreeLevel(null);
+      setCollapsedDirs((prev) => {
+        const nextCollapsed = !prev[path];
+        const next = { ...prev, [path]: nextCollapsed };
+        if (recursive) {
+          const prefix = `${path}/`;
+          for (const d of allDirPaths) {
+            if (d.startsWith(prefix)) {
+              next[d] = nextCollapsed;
+            }
+          }
+        }
+        return next;
+      });
+    },
+    [allDirPaths],
+  );
+
+  const handleRevealActiveFile = useCallback(() => {
+    if (!activeFilePath) return;
+    setShowLeft(true);
+    setSidebarTab('files');
+    const ancestors = getAncestorDirs(activeFilePath);
+    if (ancestors.length > 0) {
+      setCollapsedDirs((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const anc of ancestors) {
+          if (next[anc]) {
+            delete next[anc];
+            changed = true;
+          }
+        }
+        if (changed) setActiveTreeLevel(null);
+        return changed ? next : prev;
+      });
+    }
+    setRevealNonce((n) => n + 1);
+  }, [activeFilePath]);
+
+  const handleFocusSearch = useCallback(() => {
+    setShowLeft(true);
+    setSidebarTab('files');
+    window.setTimeout(() => setFocusSearchNonce((n) => n + 1), 20);
+  }, []);
+
+  const handleUpdateShortcuts = useCallback((next: ShortcutMap) => {
+    setShortcuts(next);
+    saveShortcuts(next);
+  }, []);
+
+  const handleUpdateDefaultTreeLevel = useCallback(
+    (level: TreeExpandLevel) => {
+      setDefaultTreeLevel(level);
+      saveDefaultTreeLevel(level);
+      applyTreeLevel(level, { silent: true });
+    },
+    [applyTreeLevel],
+  );
+
+  // Global keyboard shortcuts (disabled when typing in inputs/editor or while any modal is open)
+  useEffect(() => {
+    const anyModalOpen =
+      showConnectModal || Boolean(commitModalMode) || showNewFileModal || showShortcutsModal;
+    if (anyModalOpen) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableTarget(e.target)) return;
+      const action = matchShortcutAction(e, shortcuts);
+      if (!action) return;
+
+      e.preventDefault();
+      switch (action) {
+        case 'collapseAll':
+          setShowLeft(true);
+          setSidebarTab('files');
+          applyTreeLevel(0);
+          break;
+        case 'expand1':
+          setShowLeft(true);
+          setSidebarTab('files');
+          applyTreeLevel(1);
+          break;
+        case 'expand2':
+          setShowLeft(true);
+          setSidebarTab('files');
+          applyTreeLevel(2);
+          break;
+        case 'expand3':
+          setShowLeft(true);
+          setSidebarTab('files');
+          applyTreeLevel(3);
+          break;
+        case 'expand4':
+          setShowLeft(true);
+          setSidebarTab('files');
+          applyTreeLevel(4);
+          break;
+        case 'expandAll':
+          setShowLeft(true);
+          setSidebarTab('files');
+          applyTreeLevel('all');
+          break;
+        case 'expandStep':
+          setShowLeft(true);
+          setSidebarTab('files');
+          stepTreeLevel(1);
+          break;
+        case 'collapseStep':
+          setShowLeft(true);
+          setSidebarTab('files');
+          stepTreeLevel(-1);
+          break;
+        case 'revealActive':
+          handleRevealActiveFile();
+          break;
+        case 'focusSearch':
+          handleFocusSearch();
+          break;
+        case 'toggleLeft':
+          setShowLeft((s) => !s);
+          break;
+        case 'toggleRight':
+          setShowRight((s) => !s);
+          break;
+        case 'openHelp':
+          setShowShortcutsModal(true);
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    showConnectModal,
+    commitModalMode,
+    showNewFileModal,
+    showShortcutsModal,
+    shortcuts,
+    applyTreeLevel,
+    stepTreeLevel,
+    handleRevealActiveFile,
+    handleFocusSearch,
+  ]);
 
   const activeRef = activePrDetail ? activePrDetail.pr.head.ref : currentBranch;
   // Pin LaTeX PDF preview to the PR's exact head commit SHA so new commits always recompile
@@ -885,6 +1144,13 @@ export default function App() {
           </button>
           <button
             className="btn btn-ghost btn-icon"
+            onClick={() => setShowShortcutsModal(true)}
+            title={`快捷键与目录展开设置 (${formatShortcutLabel(shortcuts.openHelp)})`}
+          >
+            <Keyboard size={15} />
+          </button>
+          <button
+            className="btn btn-ghost btn-icon"
             onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
             title="切换深色/浅色主题"
           >
@@ -982,6 +1248,15 @@ export default function App() {
               }
             }}
             loading={loadingRepo}
+            collapsedDirs={collapsedDirs}
+            activeTreeLevel={activeTreeLevel}
+            onToggleDir={handleToggleDir}
+            onApplyTreeLevel={(lvl) => applyTreeLevel(lvl, { silent: true })}
+            onRevealActiveFile={handleRevealActiveFile}
+            revealNonce={revealNonce}
+            focusSearchNonce={focusSearchNonce}
+            shortcuts={shortcuts}
+            onOpenShortcuts={() => setShowShortcutsModal(true)}
           />
         )}
 
@@ -1478,6 +1753,16 @@ export default function App() {
           baseBranch={currentBranch}
           onClose={() => setShowNewFileModal(false)}
           onCreate={handleCreateNewFile}
+        />
+      )}
+
+      {showShortcutsModal && (
+        <ShortcutsModal
+          shortcuts={shortcuts}
+          defaultTreeLevel={defaultTreeLevel}
+          onChangeShortcuts={handleUpdateShortcuts}
+          onChangeDefaultTreeLevel={handleUpdateDefaultTreeLevel}
+          onClose={() => setShowShortcutsModal(false)}
         />
       )}
 
