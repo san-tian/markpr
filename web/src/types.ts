@@ -194,6 +194,8 @@ export interface PreviewHighlight {
   ends_with_dynamic: boolean;
   context_before?: string | null;
   context_after?: string | null;
+  is_figure?: boolean;
+  asset_path?: string | null;
 }
 
 export interface DiffResult {

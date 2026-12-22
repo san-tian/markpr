@@ -32,6 +32,7 @@ interface PdfPageProps {
   defaultSize: { width: number; height: number };
   initiallyVisible?: boolean;
   hasChanges?: boolean;
+  hasFigureChanges?: boolean;
   changedOrder?: { index: number; total: number };
   stagedAnnotations?: StagedAnnotation[];
   diffHighlights?: PreviewHighlight[];
@@ -48,6 +49,7 @@ const PdfPageView: React.FC<PdfPageProps> = ({
   defaultSize,
   initiallyVisible,
   hasChanges,
+  hasFigureChanges,
   changedOrder,
   stagedAnnotations,
   diffHighlights,
@@ -250,6 +252,11 @@ const PdfPageView: React.FC<PdfPageProps> = ({
         ) : hasChanges ? (
           <span className="pdf-page-changed-badge">有改动</span>
         ) : null}
+        {hasFigureChanges && (
+          <span className="pdf-page-figure-badge" title="此页包含在当前 PR 中更新的图表">
+            含改图
+          </span>
+        )}
       </div>
       <div
         ref={wrapRef}
@@ -266,7 +273,7 @@ const PdfPageView: React.FC<PdfPageProps> = ({
             {diffPageHighlights.map((h, idx) => (
               <div
                 key={`diff-${h.id}-${idx}`}
-                className={`pdf-diff-rect is-${h.kind}`}
+                className={`pdf-diff-rect is-${h.kind}${h.isFigure ? ' is-figure' : ''}`}
                 data-diff-hl-id={h.id}
                 data-diff-line={h.lineStart}
                 data-diff-line-end={h.lineEnd}
@@ -316,7 +323,7 @@ interface Props {
   onNumPages?: (n: number) => void;
   onCurrentPageChange?: (p: number) => void;
   onEffectiveScaleChange?: (scale: number) => void;
-  onChangedPagesChange?: (pages: number[], scanning: boolean) => void;
+  onChangedPagesChange?: (pages: number[], scanning: boolean, figurePages?: number[]) => void;
   onExitChangedOnly?: () => void;
   onContainerRef?: (el: HTMLDivElement | null) => void;
   onMouseUp?: () => void;
@@ -354,6 +361,7 @@ export const PdfPreview: React.FC<Props> = ({
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [changedPages, setChangedPages] = useState<number[]>([]);
+  const [figureChangedPages, setFigureChangedPages] = useState<number[]>([]);
   const [scanningChangedPages, setScanningChangedPages] = useState(false);
   const [baseSize, setBaseSize] = useState<{ width: number; height: number }>({
     width: 612,
@@ -411,6 +419,7 @@ export const PdfPreview: React.FC<Props> = ({
       setDoc(null);
       setNumPages(0);
       setChangedPages([]);
+      setFigureChangedPages([]);
       setScanningChangedPages(false);
       return;
     }
@@ -470,16 +479,19 @@ export const PdfPreview: React.FC<Props> = ({
   useEffect(() => {
     if (!doc || !diffHighlights || diffHighlights.length === 0) {
       setChangedPages([]);
+      setFigureChangedPages([]);
       setScanningChangedPages(false);
-      onChangedPagesChangeRef.current?.([], false);
+      onChangedPagesChangeRef.current?.([], false, []);
       return;
     }
     let cancelled = false;
     setScanningChangedPages(true);
-    onChangedPagesChangeRef.current?.([], true);
+    onChangedPagesChangeRef.current?.([], true, []);
+    const figureOnlyHighlights = diffHighlights.filter((h) => h.is_figure);
 
     (async () => {
       const matched: number[] = [];
+      const figMatched: number[] = [];
       for (let p = 1; p <= doc.numPages; p += 1) {
         if (cancelled) return;
         let cached = pageTextCacheRef.current.get(p);
@@ -507,11 +519,18 @@ export const PdfPreview: React.FC<Props> = ({
         if (pageTextMatchesHighlights(cached.items, cached.height, diffHighlights)) {
           matched.push(p);
         }
+        if (
+          figureOnlyHighlights.length > 0 &&
+          pageTextMatchesHighlights(cached.items, cached.height, figureOnlyHighlights)
+        ) {
+          figMatched.push(p);
+        }
       }
       if (!cancelled) {
         setChangedPages(matched);
+        setFigureChangedPages(figMatched);
         setScanningChangedPages(false);
-        onChangedPagesChangeRef.current?.(matched, false);
+        onChangedPagesChangeRef.current?.(matched, false, figMatched);
       }
     })();
 
@@ -521,6 +540,10 @@ export const PdfPreview: React.FC<Props> = ({
   }, [doc, diffHighlights]);
 
   const changedPageSet = useMemo(() => new Set(changedPages), [changedPages]);
+  const figureChangedPageSet = useMemo(
+    () => new Set(figureChangedPages),
+    [figureChangedPages],
+  );
   const filteringChangedOnly =
     Boolean(onlyChangedPages) && Boolean(diffHighlights && diffHighlights.length > 0);
 
@@ -728,6 +751,7 @@ export const PdfPreview: React.FC<Props> = ({
             defaultSize={baseSize}
             initiallyVisible={idx < 3}
             hasChanges={changedPageSet.has(pageNum)}
+            hasFigureChanges={figureChangedPageSet.has(pageNum)}
             changedOrder={
               filteringChangedOnly
                 ? { index: idx + 1, total: visiblePages.length }

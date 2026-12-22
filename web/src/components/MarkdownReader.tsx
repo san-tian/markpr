@@ -86,9 +86,29 @@ export const MarkdownReader: React.FC<Props> = ({
     // Apply diff highlights first so staged annotation highlights can nest cleanly inside them
     applyInlineDiffMarks(el, activeDiffHighlights);
     applyInlineStagedMarks(el, stagedAnnotations);
+
+    const changedFigurePaths = activeDiffHighlights
+      .filter((h) => h.is_figure && h.asset_path)
+      .map((h) =>
+        (h.asset_path || '')
+          .split('/')
+          .map((seg) => encodeURIComponent(seg))
+          .join('/'),
+      );
+    const imgs = el.querySelectorAll<HTMLImageElement>('img');
+    imgs.forEach((img) => {
+      const src = img.getAttribute('src') || '';
+      const matched = changedFigurePaths.some((p) => p && src.includes(`/raw/${p}`));
+      img.classList.toggle('is-diff-figure-changed', matched);
+      if (matched) {
+        img.title = '此图在当前 PR 中已更新';
+      }
+    });
+
     return () => {
       clearInlineStagedMarks(el);
       clearInlineDiffMarks(el);
+      imgs.forEach((img) => img.classList.remove('is-diff-figure-changed'));
     };
   }, [annotations, stagedAnnotations, diffHighlights, showDiffHighlights, html, hydratedNonce]);
 

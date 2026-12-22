@@ -150,23 +150,33 @@ export const LatexReader: React.FC<Props> = ({
   const [showDiffHighlights, setShowDiffHighlights] = useState(true);
   const [onlyChangedPages, setOnlyChangedPages] = useState(false);
   const [changedPages, setChangedPages] = useState<number[]>([]);
+  const [figureChangedPages, setFigureChangedPages] = useState<number[]>([]);
   const [scanningChangedPages, setScanningChangedPages] = useState(false);
   const [jumpToPageReq, setJumpToPageReq] = useState<{ page: number; nonce: number } | null>(null);
 
   const hasDiffHighlights = Boolean(diffHighlights && diffHighlights.length > 0);
+  const figureHighlightCount = useMemo(
+    () => (diffHighlights ?? []).filter((h) => h.is_figure).length,
+    [diffHighlights],
+  );
 
   useEffect(() => {
     if (!hasDiffHighlights) {
       setOnlyChangedPages(false);
       setChangedPages([]);
+      setFigureChangedPages([]);
       setScanningChangedPages(false);
     }
   }, [hasDiffHighlights]);
 
-  const handleChangedPagesChange = useCallback((pages: number[], scanning: boolean) => {
-    setChangedPages(pages);
-    setScanningChangedPages(scanning);
-  }, []);
+  const handleChangedPagesChange = useCallback(
+    (pages: number[], scanning: boolean, figPages?: number[]) => {
+      setChangedPages(pages);
+      setFigureChangedPages(figPages ?? []);
+      setScanningChangedPages(scanning);
+    },
+    [],
+  );
 
   const handleExitChangedOnly = useCallback(() => {
     setOnlyChangedPages(false);
@@ -826,13 +836,16 @@ export const LatexReader: React.FC<Props> = ({
             <button
               className={`btn btn-sm ${showDiffHighlights ? 'btn-diff-hl-active' : 'btn-ghost'}`}
               onClick={() => setShowDiffHighlights((v) => !v)}
-              title="切换 PR 改动句高亮（绿=新增，蓝=修改）"
+              title={`切换 PR 改动高亮（绿=新增，蓝=修改${
+                figureHighlightCount > 0 ? `，紫=改图 ${figureHighlightCount} 张` : ''
+              }）`}
             >
               <Highlighter size={12} /> 高亮 {diffHighlights!.length}
               {showDiffHighlights && (
                 <span className="diff-hl-inline-dots" aria-hidden="true">
                   <span className="diff-hl-dot is-added" />
                   <span className="diff-hl-dot is-modified" />
+                  {figureHighlightCount > 0 && <span className="diff-hl-dot is-figure" />}
                 </span>
               )}
             </button>
@@ -845,7 +858,11 @@ export const LatexReader: React.FC<Props> = ({
                 scanningChangedPages
                   ? '正在扫描包含 PR 改动的页面...'
                   : changedPages.length > 0
-                    ? `仅显示包含 PR 改动的页面（第 ${changedPages.join(', ')} 页）`
+                    ? `仅显示包含 PR 改动（含正文与图表）的页面（第 ${changedPages.join(', ')} 页${
+                        figureChangedPages.length > 0
+                          ? `；含改图页：第 ${figureChangedPages.join(', ')} 页`
+                          : ''
+                      }）`
                     : '仅显示有变化的页面'
               }
             >

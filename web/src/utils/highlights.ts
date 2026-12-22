@@ -451,7 +451,13 @@ function matchAnchoredSpan(
     const best = scored[0];
     // For short titles/sentences (< 32 alnum chars) with known context, require context match
     // so e.g. Contribution heading "End-to-End Evaluation" never false-matches Section 5 heading.
-    if (totalLen < 32 && (beforeProbe || afterProbe) && best.score === 0) {
+    // Relax only for unique figure-caption matches where inline math in sentence 2 may shift context.
+    if (
+      totalLen < 32 &&
+      (beforeProbe || afterProbe) &&
+      best.score === 0 &&
+      !(hl.is_figure && scored.length === 1 && totalLen >= 16)
+    ) {
       return null;
     }
     return {
@@ -752,6 +758,8 @@ function extendEndPosition(
 export interface PdfDiffHighlightItem {
   id: number;
   kind: 'added' | 'modified';
+  isFigure: boolean;
+  assetPath?: string | null;
   lineStart: number;
   lineEnd: number;
   text: string;
@@ -866,6 +874,8 @@ export function findPdfDiffHighlights(
         results.push({
           id: hl.id,
           kind,
+          isFigure: Boolean(hl.is_figure),
+          assetPath: hl.asset_path ?? null,
           lineStart: hl.new_line_start,
           lineEnd: hl.new_line_end,
           text: hl.text,

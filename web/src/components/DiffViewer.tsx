@@ -302,7 +302,7 @@ export const DiffViewer: React.FC<Props> = ({
               <p>该文件为非文本二进制资源，不显示源码逐行 Diff。</p>
             </div>
           )
-        ) : diff.stats.additions === 0 && diff.stats.deletions === 0 ? (
+        ) : diff.stats.additions === 0 && diff.stats.deletions === 0 && changedBlockCount === 0 ? (
           <div className="empty-state" style={{ height: 'auto' }}>
             <h2>当前对比范围没有差异</h2>
             <p>两个版本的内容完全一致。</p>

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -15,7 +16,10 @@ use crate::anchor::{
 };
 use crate::assets::serve_static;
 use crate::config::AppConfig;
-use crate::diff::{compute_diff_with_options, compute_source_only_diff, DiffResult};
+use crate::diff::{
+    augment_diff_with_changed_figures, compute_diff_with_options, compute_source_only_diff,
+    ChangedAssetContext, DiffResult,
+};
 use crate::error::{AppError, Result};
 use crate::gitea::{CreateReviewCommentInput, GiteaClient};
 use crate::html::{
@@ -726,6 +730,16 @@ fn is_image_path(path: &str) -> bool {
         .any(|ext| lower.ends_with(ext))
 }
 
+fn is_figure_asset_path(path: &str) -> bool {
+    if is_image_path(path) {
+        return true;
+    }
+    let lower = path.to_ascii_lowercase();
+    [".pdf", ".eps", ".tikz", ".pgf"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
 fn is_binary_path(path: &str) -> bool {
     if is_image_path(path) {
         return true;
@@ -814,18 +828,57 @@ async fn get_pull_file_diff(
     }
 
     let img_base = ImageBase {
-        owner,
-        repo,
+        owner: owner.clone(),
+        repo: repo.clone(),
         doc_path: q.path.clone(),
         git_ref: Some(head_ref.clone()),
     };
     let is_latex = is_latex_path(&q.path);
     let is_html = is_html_path(&q.path);
-    let diff = if is_html {
+    let is_markdown = is_markdown_path(&q.path);
+    let mut diff = if is_html {
         compute_source_only_diff(&old_content, &new_content)
     } else {
         compute_diff_with_options(&old_content, &new_content, Some(&img_base), is_latex)
     };
+    if !is_html && (is_latex || is_markdown) {
+        let (base_tree_res, head_tree_res) = tokio::join!(
+            client.get_tree(&owner, &repo, &base_ref),
+            client.get_tree(&owner, &repo, &head_ref),
+        );
+        let mut changed_assets: HashMap<String, String> = HashMap::new();
+        if let Ok(head_tree) = head_tree_res {
+            let base_blobs: HashMap<String, String> = base_tree_res
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| e.entry_type == "blob" && is_figure_asset_path(&e.path))
+                .map(|e| (e.path, e.sha))
+                .collect();
+            for entry in head_tree {
+                if entry.entry_type != "blob" || !is_figure_asset_path(&entry.path) {
+                    continue;
+                }
+                match base_blobs.get(&entry.path) {
+                    None => {
+                        changed_assets.insert(entry.path, "added".to_string());
+                    }
+                    Some(old_sha) if old_sha != &entry.sha => {
+                        changed_assets.insert(entry.path, "modified".to_string());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let ctx = ChangedAssetContext {
+            doc_path: &q.path,
+            changed_assets: &changed_assets,
+            owner: &owner,
+            repo: &repo,
+            base_ref: &base_ref,
+            head_ref: &head_ref,
+        };
+        augment_diff_with_changed_figures(&mut diff, &old_content, &new_content, is_latex, &ctx);
+    }
     let rendered_new = if is_html {
         RenderedMarkdown {
             html: String::new(),

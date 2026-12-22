@@ -98,13 +98,13 @@ a:hover {
 }
 
 .topbar {
-  height: 42px;
+  min-height: 42px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 0 12px;
+  gap: 8px;
+  padding: 4px 10px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
   z-index: 20;
@@ -115,17 +115,28 @@ a:hover {
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
 .topbar-left {
-  flex: 1 1 0;
+  flex: 1 1 140px;
+  overflow: hidden;
+}
+
+.topbar-center {
+  flex: 0 0 auto;
 }
 
 .topbar-right {
-  flex: 1 1 0;
+  flex: 0 0 auto;
   justify-content: flex-end;
+}
+
+@media (max-width: 1180px) {
+  .topbar-btn-label {
+    display: none;
+  }
 }
 
 .brand {
@@ -485,24 +496,18 @@ a:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: nowrap;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   min-height: 36px;
-  padding: 4px 12px;
+  padding: 4px 10px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
   font-size: 12px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.pr-banner::-webkit-scrollbar {
-  display: none;
 }
 
 .pr-banner-left {
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 1 1 170px;
+  min-width: 120px;
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
@@ -526,10 +531,33 @@ a:hover {
 }
 
 .pr-banner-actions {
-  flex-shrink: 0;
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.pr-banner .segmented {
+  padding: 2px;
+  border-radius: 7px;
+}
+
+.pr-banner .segmented button {
+  padding: 3px 8px;
+  font-size: 11.5px;
+  gap: 4px;
+}
+
+.pr-banner .btn-sm {
+  padding: 3px 7px;
+  font-size: 11.5px;
+  gap: 4px;
+}
+
+.pr-banner .btn-icon {
+  padding: 4px 6px;
 }
 
 .doc-scroll {
@@ -827,6 +855,17 @@ a:hover {
   border: 1px solid #2563eb;
 }
 
+.diff-hl-dot.is-figure {
+  background: rgba(139, 92, 246, 0.32);
+  border: 1px solid #7c3aed;
+}
+
+.prose img.is-diff-figure-changed {
+  outline: 2.5px solid rgba(124, 58, 237, 0.72);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px rgba(139, 92, 246, 0.14);
+}
+
 .prose [data-line-start].has-diff-added {
   position: relative;
   box-shadow: -3px 0 0 0 rgba(16, 185, 129, 0.72);
@@ -954,8 +993,9 @@ a:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 16px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 6px 14px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
   font-size: 12.5px;
@@ -1232,6 +1272,97 @@ a:hover {
 .image-diff-empty {
   font-size: 13px;
   color: var(--text-muted);
+}
+
+/* Inline Changed-Figure Cards inside Rich Diff */
+.pill-figure {
+  background: rgba(139, 92, 246, 0.14);
+  border-color: rgba(124, 58, 237, 0.28);
+  color: #6d28d9;
+}
+
+[data-theme='dark'] .pill-figure {
+  background: rgba(167, 139, 250, 0.2);
+  border-color: rgba(167, 139, 250, 0.36);
+  color: #c4b5fd;
+}
+
+.figure-diff-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.figure-diff-caption {
+  margin: 0 !important;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.figure-diff-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.figure-diff-file {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.figure-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.figure-diff-grid.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.figure-diff-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.figure-diff-card.is-old {
+  border-top: 2.5px solid var(--del-text);
+}
+
+.figure-diff-card.is-new {
+  border-top: 2.5px solid var(--add-text);
+}
+
+.figure-diff-card-hd {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.figure-diff-stage {
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #ffffff;
+  min-height: 110px;
+}
+
+.figure-diff-stage img {
+  max-width: 100%;
+  max-height: 340px;
+  width: auto;
+  height: auto;
+  display: block;
+  border-radius: 4px;
 }
 
 /* Source Diff Table */
@@ -1601,26 +1732,51 @@ a:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  flex-wrap: nowrap;
+  gap: 4px 8px;
+  flex-wrap: wrap;
   min-height: 36px;
   padding: 4px 10px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.latex-toolbar::-webkit-scrollbar {
-  display: none;
 }
 
 .latex-toolbar-group {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-  white-space: nowrap;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.latex-toolbar .segmented {
+  padding: 2px;
+  border-radius: 7px;
+}
+
+.latex-toolbar .segmented button {
+  padding: 3px 8px;
+  font-size: 11.5px;
+  gap: 4px;
+}
+
+.latex-toolbar .btn-sm {
+  padding: 3px 7px;
+  font-size: 11.5px;
+  gap: 4px;
+}
+
+.latex-toolbar .btn-icon {
+  padding: 4px 6px;
+}
+
+@media (max-width: 1360px) {
+  .sidebar {
+    width: 248px;
+  }
+  .right-rail {
+    width: 288px;
+  }
 }
 
 .latex-toolbar-zoom {
@@ -1950,6 +2106,23 @@ a:hover {
   color: #6ee7b7;
 }
 
+.pdf-page-figure-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(139, 92, 246, 0.14);
+  color: #6d28d9;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+[data-theme='dark'] .pdf-page-figure-badge {
+  background: rgba(167, 139, 250, 0.22);
+  color: #c4b5fd;
+}
+
 .pdf-changed-empty {
   flex-direction: column;
   gap: 10px;
@@ -1997,6 +2170,11 @@ a:hover {
   border-bottom: 1.5px solid rgba(37, 99, 235, 0.5);
 }
 
+.pdf-diff-rect.is-figure {
+  background: rgba(139, 92, 246, 0.2);
+  border-bottom: 1.5px solid rgba(124, 58, 237, 0.65);
+}
+
 .pdf-diff-rect.is-added.is-flashing {
   background: rgba(16, 185, 129, 0.4);
   box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.55);
@@ -2005,6 +2183,11 @@ a:hover {
 .pdf-diff-rect.is-modified.is-flashing {
   background: rgba(59, 130, 246, 0.34);
   box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.55);
+}
+
+.pdf-diff-rect.is-figure.is-flashing {
+  background: rgba(139, 92, 246, 0.38);
+  box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.62);
 }
 
 .pdf-staged-layer {
@@ -2143,18 +2326,12 @@ a:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  flex-wrap: nowrap;
+  gap: 4px 8px;
+  flex-wrap: wrap;
   min-height: 36px;
   padding: 4px 10px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.html-toolbar::-webkit-scrollbar {
-  display: none;
 }
 
 .html-doc-title {

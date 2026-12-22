@@ -1662,7 +1662,7 @@ export default function App() {
               onClick={() => void handleCopyCurrentUrl()}
               title="复制当前页面直达 URL（支持直接打开对应文档或 PR 视图）"
             >
-              <Share2 size={12} /> 复制链接
+              <Share2 size={12} /> <span className="topbar-btn-label">复制链接</span>
             </button>
           )}
           {fileData?.file.html_url && (
@@ -1673,7 +1673,7 @@ export default function App() {
               rel="noopener noreferrer"
               title="在 Gitea 中打开"
             >
-              Gitea <ExternalLink size={12} />
+              <span className="topbar-btn-label">Gitea</span> <ExternalLink size={12} />
             </a>
           )}
           <button

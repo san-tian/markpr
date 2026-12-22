@@ -1,7 +1,9 @@
+use std::collections::{HashMap, HashSet};
+
 use serde::Serialize;
 use similar::{ChangeTag, TextDiff};
 
-use crate::markdown::{escape_html, render_markdown_with_base, sanitize_html, ImageBase};
+use crate::markdown::{escape_attr, escape_html, render_markdown_with_base, sanitize_html, ImageBase};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DiffStats {
@@ -44,6 +46,10 @@ pub struct RichDiffBlock {
     pub html: String,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PreviewHighlight {
     pub id: usize,
@@ -60,6 +66,10 @@ pub struct PreviewHighlight {
     pub context_before: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_after: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_figure: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1757,6 +1767,8 @@ fn build_preview_highlight(
         ends_with_dynamic,
         context_before,
         context_after,
+        is_figure: false,
+        asset_path: None,
     })
 }
 
@@ -1832,6 +1844,769 @@ fn collect_modified_block_highlights(
                 }
             }
         }
+    }
+}
+
+pub struct ChangedAssetContext<'a> {
+    pub doc_path: &'a str,
+    pub changed_assets: &'a HashMap<String, String>, // repo path -> "added" | "modified"
+    pub owner: &'a str,
+    pub repo: &'a str,
+    pub base_ref: &'a str,
+    pub head_ref: &'a str,
+}
+
+fn is_previewable_image_asset(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+fn build_raw_asset_url(owner: &str, repo: &str, asset_path: &str, git_ref: &str) -> String {
+    let encoded_path = asset_path
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| urlencoding::encode(s).into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    format!(
+        "/api/repos/{}/{}/raw/{}?ref={}",
+        urlencoding::encode(owner),
+        urlencoding::encode(repo),
+        encoded_path,
+        urlencoding::encode(git_ref)
+    )
+}
+
+fn normalize_relative_repo_path(doc_path: &str, raw_target: &str) -> Option<String> {
+    let trimmed = raw_target
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '\'' | '<' | '>'));
+    if trimmed.is_empty()
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("data:")
+        || trimmed.starts_with('#')
+    {
+        return None;
+    }
+    // Strip optional query / fragment
+    let without_frag = trimmed.split('#').next().unwrap_or(trimmed);
+    let clean = without_frag.split('?').next().unwrap_or(without_frag).trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<&str> = if clean.starts_with('/') {
+        Vec::new()
+    } else {
+        let dir = doc_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        if dir.is_empty() {
+            Vec::new()
+        } else {
+            dir.split('/').filter(|s| !s.is_empty()).collect()
+        }
+    };
+    for seg in clean.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+fn parse_balanced_latex_arg(s: &str, start_after_cmd: usize) -> Option<(String, usize)> {
+    let bytes = s.as_bytes();
+    let mut cursor = start_after_cmd;
+    if cursor < bytes.len() && bytes[cursor] == b'*' {
+        cursor += 1;
+    }
+    // Skip zero or more optional `[...]` arguments
+    loop {
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor < bytes.len() && bytes[cursor] == b'[' {
+            let mut depth = 1usize;
+            cursor += 1;
+            while cursor < bytes.len() && depth > 0 {
+                if bytes[cursor] == b'\\' && cursor + 1 < bytes.len() {
+                    cursor += 2;
+                    continue;
+                }
+                if bytes[cursor] == b'[' {
+                    depth += 1;
+                } else if bytes[cursor] == b']' {
+                    depth -= 1;
+                }
+                cursor += 1;
+            }
+        } else {
+            break;
+        }
+    }
+    while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+        cursor += 1;
+    }
+    if cursor >= bytes.len() || bytes[cursor] != b'{' {
+        return None;
+    }
+    let content_start = cursor + 1;
+    let mut depth = 1usize;
+    cursor += 1;
+    while cursor < bytes.len() {
+        if bytes[cursor] == b'\\' && cursor + 1 < bytes.len() {
+            cursor += 2;
+            continue;
+        }
+        if bytes[cursor] == b'{' {
+            depth += 1;
+        } else if bytes[cursor] == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some((s[content_start..cursor].to_string(), cursor + 1));
+            }
+        }
+        cursor += 1;
+    }
+    None
+}
+
+fn extract_latex_graphics_paths(src: &str) -> Vec<String> {
+    let mut dirs = Vec::new();
+    let stripped = strip_latex_line_comments(src);
+    let mut search = 0usize;
+    while let Some(rel) = stripped[search..].find("\\graphicspath") {
+        let pos = search + rel + "\\graphicspath".len();
+        if let Some((outer, next_off)) = parse_balanced_latex_arg(&stripped, pos) {
+            let mut inner_cur = 0usize;
+            while inner_cur < outer.len() {
+                if let Some(open) = outer[inner_cur..].find('{') {
+                    let abs = inner_cur + open;
+                    if let Some((dir, end)) = parse_balanced_latex_arg(&outer, abs) {
+                        let d = dir.trim().to_string();
+                        if !d.is_empty() && !dirs.contains(&d) {
+                            dirs.push(d);
+                        }
+                        inner_cur = end;
+                        continue;
+                    }
+                }
+                break;
+            }
+            search = next_off;
+        } else {
+            break;
+        }
+    }
+    dirs
+}
+
+fn resolve_changed_asset(
+    doc_path: &str,
+    raw_target: &str,
+    graphics_paths: &[String],
+    changed_assets: &HashMap<String, String>,
+) -> Option<(String, String)> {
+    let mut prefixes: Vec<&str> = vec![""];
+    for gp in graphics_paths {
+        prefixes.push(gp.as_str());
+    }
+    for prefix in prefixes {
+        let combined = if prefix.is_empty() {
+            raw_target.trim().to_string()
+        } else if prefix.ends_with('/') {
+            format!("{prefix}{}", raw_target.trim().trim_start_matches('/'))
+        } else {
+            format!("{prefix}/{}", raw_target.trim().trim_start_matches('/'))
+        };
+        let Some(norm) = normalize_relative_repo_path(doc_path, &combined) else {
+            continue;
+        };
+        if let Some(status) = changed_assets.get(&norm) {
+            return Some((norm, status.clone()));
+        }
+        // Handle extensionless \includegraphics{../figures/fig1}
+        let has_known_ext = [
+            ".png", ".pdf", ".jpg", ".jpeg", ".svg", ".eps", ".webp", ".gif", ".bmp",
+        ]
+        .iter()
+        .any(|ext| norm.to_ascii_lowercase().ends_with(ext));
+        if !has_known_ext {
+            for ext in [".png", ".pdf", ".jpg", ".jpeg", ".svg", ".eps", ".webp", ".gif"] {
+                let cand = format!("{norm}{ext}");
+                if let Some(status) = changed_assets.get(&cand) {
+                    return Some((cand, status.clone()));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_any_asset_path(
+    doc_path: &str,
+    raw_target: &str,
+    graphics_paths: &[String],
+) -> Option<String> {
+    if let Some(norm) = normalize_relative_repo_path(doc_path, raw_target) {
+        if graphics_paths.is_empty() || raw_target.contains('/') {
+            return Some(norm);
+        }
+    }
+    for gp in graphics_paths {
+        let combined = if gp.ends_with('/') {
+            format!("{gp}{}", raw_target.trim().trim_start_matches('/'))
+        } else {
+            format!("{gp}/{}", raw_target.trim().trim_start_matches('/'))
+        };
+        if let Some(norm) = normalize_relative_repo_path(doc_path, &combined) {
+            return Some(norm);
+        }
+    }
+    normalize_relative_repo_path(doc_path, raw_target)
+}
+
+fn collect_inserted_new_lines(diff: &DiffResult) -> HashSet<usize> {
+    let mut set = HashSet::new();
+    for hunk in &diff.hunks {
+        for line in &hunk.lines {
+            if line.kind == "insert" {
+                if let Some(ln) = line.new_line {
+                    set.insert(ln);
+                }
+            }
+        }
+    }
+    set
+}
+
+fn build_figure_rich_diff_html(
+    assets: &[(String, String)],
+    caption_display: Option<&str>,
+    ctx: &ChangedAssetContext<'_>,
+) -> String {
+    let mut html = String::new();
+    html.push_str("<div class=\"figure-diff-block\">");
+
+    if let Some(cap) = caption_display {
+        let clean = cap.trim();
+        if !clean.is_empty() {
+            html.push_str(&format!(
+                "<p class=\"figure-diff-caption\"><span class=\"pill pill-figure\">图表更新</span> {}</p>",
+                escape_html(clean)
+            ));
+        }
+    }
+
+    for (asset_path, status) in assets {
+        let filename = asset_path.rsplit('/').next().unwrap_or(asset_path.as_str());
+        let is_added = status == "added";
+        html.push_str("<div class=\"figure-diff-item\">");
+        html.push_str(&format!(
+            "<div class=\"figure-diff-file\"><span class=\"pill {}\">{}</span> <code>{}</code></div>",
+            if is_added { "pill-add" } else { "pill-figure" },
+            if is_added { "新增图片" } else { "图片已更新" },
+            escape_html(filename)
+        ));
+
+        if is_previewable_image_asset(asset_path) {
+            let new_url = build_raw_asset_url(ctx.owner, ctx.repo, asset_path, ctx.head_ref);
+            if is_added {
+                html.push_str("<div class=\"figure-diff-grid is-single\">");
+                html.push_str(&format!(
+                    "<div class=\"figure-diff-card is-new\"><div class=\"figure-diff-card-hd\"><span class=\"pill pill-add\">修改后 (PR HEAD)</span></div><div class=\"figure-diff-stage\"><img src=\"{}\" alt=\"{}\" /></div></div>",
+                    escape_attr(&new_url),
+                    escape_attr(filename)
+                ));
+                html.push_str("</div>");
+            } else {
+                let old_url = build_raw_asset_url(ctx.owner, ctx.repo, asset_path, ctx.base_ref);
+                html.push_str("<div class=\"figure-diff-grid\">");
+                html.push_str(&format!(
+                    "<div class=\"figure-diff-card is-old\"><div class=\"figure-diff-card-hd\"><span class=\"pill pill-del\">修改前 (Base)</span></div><div class=\"figure-diff-stage\"><img src=\"{}\" alt=\"{} (before)\" /></div></div>",
+                    escape_attr(&old_url),
+                    escape_attr(filename)
+                ));
+                html.push_str(&format!(
+                    "<div class=\"figure-diff-card is-new\"><div class=\"figure-diff-card-hd\"><span class=\"pill pill-add\">修改后 (PR HEAD)</span></div><div class=\"figure-diff-stage\"><img src=\"{}\" alt=\"{} (after)\" /></div></div>",
+                    escape_attr(&new_url),
+                    escape_attr(filename)
+                ));
+                html.push_str("</div>");
+            }
+        }
+        html.push_str("</div>");
+    }
+
+    html.push_str("</div>");
+    sanitize_html(&html)
+}
+
+fn find_latex_figure_env_end(trimmed: &str) -> Option<&'static str> {
+    for (begin, end) in [
+        ("\\begin{figure*}", "\\end{figure*}"),
+        ("\\begin{figure}", "\\end{figure}"),
+        ("\\begin{wrapfigure}", "\\end{wrapfigure}"),
+        ("\\begin{SCfigure*}", "\\end{SCfigure*}"),
+        ("\\begin{SCfigure}", "\\end{SCfigure}"),
+    ] {
+        if trimmed.starts_with(begin) {
+            return Some(end);
+        }
+    }
+    None
+}
+
+fn extract_includegraphics_in_slice(chunk: &str, start_line: usize) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    let stripped = strip_latex_line_comments(chunk);
+    let mut search = 0usize;
+    while let Some(rel) = stripped[search..].find("\\includegraphics") {
+        let pos = search + rel;
+        let after = pos + "\\includegraphics".len();
+        if stripped
+            .as_bytes()
+            .get(after)
+            .map(|b| b.is_ascii_alphabetic())
+            .unwrap_or(false)
+        {
+            search = after;
+            continue;
+        }
+        if let Some((target, next_off)) = parse_balanced_latex_arg(&stripped, after) {
+            let line_offset = stripped[..pos].bytes().filter(|&b| b == b'\n').count();
+            let clean = target.trim().to_string();
+            if !clean.is_empty() {
+                found.push((start_line + line_offset, clean));
+            }
+            search = next_off;
+        } else {
+            search = after;
+        }
+    }
+    found
+}
+
+fn extract_caption_in_slice(chunk: &str, start_line: usize) -> Option<(usize, usize, String)> {
+    let stripped = strip_latex_line_comments(chunk);
+    let mut search = 0usize;
+    while let Some(rel) = stripped[search..].find("\\caption") {
+        let pos = search + rel;
+        let after = pos + "\\caption".len();
+        if stripped
+            .as_bytes()
+            .get(after)
+            .map(|b| b.is_ascii_alphabetic())
+            .unwrap_or(false)
+        {
+            search = after;
+            continue;
+        }
+        if let Some((body, end_off)) = parse_balanced_latex_arg(&stripped, after) {
+            let ls = start_line + stripped[..pos].bytes().filter(|&b| b == b'\n').count();
+            let le = start_line + stripped[..end_off].bytes().filter(|&b| b == b'\n').count();
+            return Some((ls, le, body));
+        }
+        search = after;
+    }
+    None
+}
+
+fn insert_rich_block_sorted(blocks: &mut Vec<RichDiffBlock>, new_block: RichDiffBlock) {
+    let target_line = new_block.new_line_start.unwrap_or(usize::MAX);
+    let pos = blocks
+        .iter()
+        .position(|b| b.new_line_start.map(|l| l >= target_line).unwrap_or(false))
+        .unwrap_or(blocks.len());
+    blocks.insert(pos, new_block);
+}
+
+fn renumber_ids(diff: &mut DiffResult) {
+    for (idx, b) in diff.rich_blocks.iter_mut().enumerate() {
+        b.id = idx + 1;
+    }
+    for (idx, h) in diff.preview_highlights.iter_mut().enumerate() {
+        h.id = idx + 1;
+    }
+}
+
+/// Augment a document diff (LaTeX or Markdown) with changed/added referenced figure assets
+/// so PR Preview (`preview_highlights`, "only changed pages") and Rich Diff (`rich_blocks`)
+/// surface updated figures even when the document's own text lines did not change.
+pub fn augment_diff_with_changed_figures(
+    diff: &mut DiffResult,
+    _old: &str,
+    new: &str,
+    is_latex: bool,
+    ctx: &ChangedAssetContext<'_>,
+) {
+    if is_latex {
+        augment_latex_figures(diff, new, ctx);
+    } else {
+        augment_markdown_figures(diff, new, ctx);
+    }
+}
+
+fn augment_latex_figures(diff: &mut DiffResult, new: &str, ctx: &ChangedAssetContext<'_>) {
+    let lines: Vec<&str> = new.lines().collect();
+    let graphics_paths = extract_latex_graphics_paths(new);
+    let inserted_lines = collect_inserted_new_lines(diff);
+
+    let mut current_section: Option<String> = None;
+    let mut handled_lines: HashSet<usize> = HashSet::new();
+    let mut new_rich_blocks: Vec<RichDiffBlock> = Vec::new();
+    let mut next_hl_id = diff.preview_highlights.len() + 1;
+
+    let mut i = 0usize;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed.starts_with("\\begin{abstract}") {
+            current_section = Some("Abstract".to_string());
+        } else if trimmed.starts_with("\\end{abstract}") {
+            current_section = None;
+        } else if let Some(title) = extract_latex_brace_arg(trimmed, "\\section*")
+            .or_else(|| extract_latex_brace_arg(trimmed, "\\section"))
+            .or_else(|| extract_latex_brace_arg(trimmed, "\\subsection*"))
+            .or_else(|| extract_latex_brace_arg(trimmed, "\\subsection"))
+            .or_else(|| extract_latex_brace_arg(trimmed, "\\subsubsection"))
+        {
+            current_section = Some(clean_latex_inline_text(&title));
+        }
+
+        if let Some(end_marker) = find_latex_figure_env_end(trimmed) {
+            let env_start_idx = i;
+            let mut j = i;
+            while j < lines.len() {
+                if lines[j].trim().contains(end_marker) {
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            let env_start = env_start_idx + 1;
+            let env_end = j.max(env_start);
+            for ln in env_start..=env_end {
+                handled_lines.insert(ln);
+            }
+
+            let chunk = lines[env_start_idx..j.min(lines.len())].join("\n");
+            let includes = extract_includegraphics_in_slice(&chunk, env_start);
+            let mut matched_assets: Vec<(String, String)> = Vec::new();
+            let mut seen_paths: HashSet<String> = HashSet::new();
+
+            for (inc_line, raw_target) in includes {
+                if let Some((repo_path, status)) = resolve_changed_asset(
+                    ctx.doc_path,
+                    &raw_target,
+                    &graphics_paths,
+                    ctx.changed_assets,
+                ) {
+                    if seen_paths.insert(repo_path.clone()) {
+                        matched_assets.push((repo_path, status));
+                    }
+                } else if inserted_lines.contains(&inc_line) {
+                    if let Some(repo_path) =
+                        resolve_any_asset_path(ctx.doc_path, &raw_target, &graphics_paths)
+                    {
+                        if seen_paths.insert(repo_path.clone()) {
+                            matched_assets.push((repo_path, "modified".to_string()));
+                        }
+                    }
+                }
+            }
+
+            if !matched_assets.is_empty() {
+                let primary_asset = matched_assets[0].0.clone();
+                let all_added = matched_assets.iter().all(|(_, st)| st == "added");
+                let primary_status = if all_added { "added" } else { "modified" };
+                let caption_info = extract_caption_in_slice(&chunk, env_start);
+
+                let caption_display = caption_info.as_ref().map(|(_, _, body)| {
+                    let clean = collapse_ws(&clean_latex_inline_text(&unwrap_formatting_for_split(
+                        body, true,
+                    )));
+                    let mut chars = clean.chars();
+                    let head: String = chars.by_ref().take(160).collect();
+                    if chars.next().is_some() {
+                        format!("{head}…")
+                    } else {
+                        head
+                    }
+                });
+
+                // Emit / upgrade PreviewHighlight anchored on the figure caption title
+                if let Some((cap_ls, cap_le, cap_body)) = caption_info {
+                    let cap_block = DocBlock {
+                        text: format!("\\caption{{{cap_body}}}"),
+                        line_start: env_start,
+                        line_end: env_end,
+                        is_opaque: false,
+                        section: current_section.clone(),
+                    };
+                    let sents = prepare_block_sentences(&cap_block, true);
+                    let mut anchored_existing = false;
+
+                    if let Some(first_sent) = sents.first() {
+                        for existing in &mut diff.preview_highlights {
+                            if existing.new_line_start <= cap_le
+                                && existing.new_line_end >= cap_ls
+                                && existing.text == first_sent.display_text
+                            {
+                                existing.is_figure = true;
+                                existing.asset_path = Some(primary_asset.clone());
+                                existing.new_line_start = existing.new_line_start.min(env_start);
+                                existing.new_line_end = existing.new_line_end.max(env_end);
+                                anchored_existing = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if !anchored_existing {
+                        for idx in 0..sents.len() {
+                            if let Some(mut hl) = build_preview_highlight(
+                                next_hl_id,
+                                primary_status,
+                                &cap_block,
+                                &sents,
+                                idx,
+                            ) {
+                                hl.is_figure = true;
+                                hl.asset_path = Some(primary_asset.clone());
+                                diff.preview_highlights.push(hl);
+                                next_hl_id += 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                // Emit visual before/after RichDiffBlock for this figure
+                let html = build_figure_rich_diff_html(
+                    &matched_assets,
+                    caption_display.as_deref(),
+                    ctx,
+                );
+                new_rich_blocks.push(RichDiffBlock {
+                    id: 0,
+                    status: primary_status.to_string(),
+                    old_line_start: if all_added { None } else { Some(env_start) },
+                    old_line_end: if all_added { None } else { Some(env_end) },
+                    new_line_start: Some(env_start),
+                    new_line_end: Some(env_end),
+                    section: current_section.clone(),
+                    html,
+                });
+            }
+
+            i = j;
+            continue;
+        }
+
+        i += 1;
+    }
+
+    // Second pass: catch standalone \includegraphics outside figure environments
+    let mut section_scan: Option<String> = None;
+    for (idx, line) in lines.iter().enumerate() {
+        let ln = idx + 1;
+        let trimmed = line.trim();
+        if let Some(title) = extract_latex_brace_arg(trimmed, "\\section*")
+            .or_else(|| extract_latex_brace_arg(trimmed, "\\section"))
+            .or_else(|| extract_latex_brace_arg(trimmed, "\\subsection*"))
+            .or_else(|| extract_latex_brace_arg(trimmed, "\\subsection"))
+        {
+            section_scan = Some(clean_latex_inline_text(&title));
+        }
+        if handled_lines.contains(&ln) || !trimmed.contains("\\includegraphics") {
+            continue;
+        }
+        let includes = extract_includegraphics_in_slice(line, ln);
+        let mut matched_assets = Vec::new();
+        for (inc_line, raw_target) in includes {
+            if let Some(m) = resolve_changed_asset(
+                ctx.doc_path,
+                &raw_target,
+                &graphics_paths,
+                ctx.changed_assets,
+            ) {
+                matched_assets.push(m);
+            } else if inserted_lines.contains(&inc_line) {
+                if let Some(p) = resolve_any_asset_path(ctx.doc_path, &raw_target, &graphics_paths)
+                {
+                    matched_assets.push((p, "modified".to_string()));
+                }
+            }
+        }
+        if !matched_assets.is_empty() {
+            let all_added = matched_assets.iter().all(|(_, st)| st == "added");
+            let primary_status = if all_added { "added" } else { "modified" };
+            let html = build_figure_rich_diff_html(&matched_assets, None, ctx);
+            new_rich_blocks.push(RichDiffBlock {
+                id: 0,
+                status: primary_status.to_string(),
+                old_line_start: if all_added { None } else { Some(ln) },
+                old_line_end: if all_added { None } else { Some(ln) },
+                new_line_start: Some(ln),
+                new_line_end: Some(ln),
+                section: section_scan.clone(),
+                html,
+            });
+        }
+    }
+
+    if !new_rich_blocks.is_empty() {
+        for blk in new_rich_blocks {
+            insert_rich_block_sorted(&mut diff.rich_blocks, blk);
+        }
+    }
+    diff.preview_highlights
+        .sort_by_key(|h| (h.new_line_start, h.new_line_end, h.id));
+    renumber_ids(diff);
+}
+
+fn extract_markdown_images_in_line(line: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'!' && bytes[i + 1] == b'[' {
+            if let Some(close_br) = line[i + 2..].find(']') {
+                let alt_start = i + 2;
+                let alt_end = alt_start + close_br;
+                let after_br = alt_end + 1;
+                if after_br < bytes.len() && bytes[after_br] == b'(' {
+                    if let Some(close_par) = line[after_br + 1..].find(')') {
+                        let raw_dest = line[after_br + 1..after_br + 1 + close_par].trim();
+                        // Strip optional title after whitespace: `img.png "title"`
+                        let target = raw_dest.split_whitespace().next().unwrap_or("").trim();
+                        if !target.is_empty() {
+                            found.push((line[alt_start..alt_end].trim().to_string(), target.to_string()));
+                        }
+                        i = after_br + 1 + close_par + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    found
+}
+
+fn augment_markdown_figures(diff: &mut DiffResult, new: &str, ctx: &ChangedAssetContext<'_>) {
+    if ctx.changed_assets.is_empty() {
+        return;
+    }
+    let lines: Vec<&str> = new.lines().collect();
+    let mut current_section: Option<String> = None;
+    let mut in_fence = false;
+    let mut new_rich_blocks: Vec<RichDiffBlock> = Vec::new();
+    let mut next_hl_id = diff.preview_highlights.len() + 1;
+
+    for (idx, line) in lines.iter().enumerate() {
+        let ln = idx + 1;
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            current_section = Some(trimmed.trim_start_matches('#').trim().to_string());
+            continue;
+        }
+        if !trimmed.contains("![") {
+            continue;
+        }
+        let imgs = extract_markdown_images_in_line(line);
+        let mut matched_assets = Vec::new();
+        let mut primary_alt = String::new();
+        for (alt, target) in imgs {
+            if let Some((repo_path, status)) =
+                resolve_changed_asset(ctx.doc_path, &target, &[], ctx.changed_assets)
+            {
+                if primary_alt.is_empty() {
+                    primary_alt = alt;
+                }
+                matched_assets.push((repo_path, status));
+            }
+        }
+        if matched_assets.is_empty() {
+            continue;
+        }
+
+        let primary_asset = matched_assets[0].0.clone();
+        let all_added = matched_assets.iter().all(|(_, st)| st == "added");
+        let primary_status = if all_added { "added" } else { "modified" };
+        let anchors = if primary_alt.chars().filter(|c| c.is_alphanumeric()).count() >= 2 {
+            vec![primary_alt.clone()]
+        } else {
+            Vec::new()
+        };
+        let label = if primary_alt.is_empty() {
+            primary_asset
+                .rsplit('/')
+                .next()
+                .unwrap_or(&primary_asset)
+                .to_string()
+        } else {
+            primary_alt.clone()
+        };
+
+        diff.preview_highlights.push(PreviewHighlight {
+            id: next_hl_id,
+            kind: primary_status.to_string(),
+            new_line_start: ln,
+            new_line_end: ln,
+            section: current_section.clone(),
+            text: label,
+            anchors,
+            starts_with_dynamic: false,
+            ends_with_dynamic: false,
+            context_before: None,
+            context_after: None,
+            is_figure: true,
+            asset_path: Some(primary_asset),
+        });
+        next_hl_id += 1;
+
+        let html = build_figure_rich_diff_html(
+            &matched_assets,
+            (!primary_alt.is_empty()).then_some(primary_alt.as_str()),
+            ctx,
+        );
+        new_rich_blocks.push(RichDiffBlock {
+            id: 0,
+            status: primary_status.to_string(),
+            old_line_start: if all_added { None } else { Some(ln) },
+            old_line_end: if all_added { None } else { Some(ln) },
+            new_line_start: Some(ln),
+            new_line_end: Some(ln),
+            section: current_section.clone(),
+            html,
+        });
+    }
+
+    if !new_rich_blocks.is_empty() {
+        for blk in new_rich_blocks {
+            insert_rich_block_sorted(&mut diff.rich_blocks, blk);
+        }
+        diff.preview_highlights
+            .sort_by_key(|h| (h.new_line_start, h.new_line_end, h.id));
+        renumber_ids(diff);
     }
 }
 
@@ -1975,5 +2750,87 @@ mod tests {
             res.preview_highlights
         );
         assert_eq!(res.preview_highlights.len(), 2);
+    }
+
+    #[test]
+    fn augments_latex_diff_when_only_referenced_figure_png_changes() {
+        let tex = concat!(
+            "\\section{Introduction}\n\n",
+            "\\begin{figure}[t]\n",
+            "\\centering\n",
+            "\\includegraphics[width=\\columnwidth]{../figures/fig1_teaser_combined.png}\n",
+            "\\caption{\\textbf{GPU utilization and serving frontier on RTX 4090 D ($\\pi_{0.5}$).} (a) Effective utilization.}\n",
+            "\\label{fig:1}\n",
+            "\\end{figure}\n",
+        );
+        let mut diff = compute_diff_with_options(tex, tex, None, true);
+        assert!(diff.preview_highlights.is_empty());
+
+        let mut changed_assets = HashMap::new();
+        changed_assets.insert(
+            "vla-paper/figures/fig1_teaser_combined.png".to_string(),
+            "modified".to_string(),
+        );
+        let ctx = ChangedAssetContext {
+            doc_path: "vla-paper/latex/twinvla-paper.tex",
+            changed_assets: &changed_assets,
+            owner: "pex_org",
+            repo: "document",
+            base_ref: "base123",
+            head_ref: "head456",
+        };
+        augment_diff_with_changed_figures(&mut diff, tex, tex, true, &ctx);
+
+        assert_eq!(diff.preview_highlights.len(), 1);
+        let hl = &diff.preview_highlights[0];
+        assert!(hl.is_figure);
+        assert_eq!(
+            hl.asset_path.as_deref(),
+            Some("vla-paper/figures/fig1_teaser_combined.png")
+        );
+        assert_eq!(hl.new_line_start, 3);
+        assert_eq!(hl.new_line_end, 8);
+        assert!(hl.anchors[0].contains("GPU utilization and serving frontier"));
+
+        let fig_blocks: Vec<_> = diff
+            .rich_blocks
+            .iter()
+            .filter(|b| b.status == "modified" && b.html.contains("figure-diff-block"))
+            .collect();
+        assert_eq!(fig_blocks.len(), 1);
+        assert!(fig_blocks[0]
+            .html
+            .contains("/api/repos/pex_org/document/raw/vla-paper/figures/fig1_teaser_combined.png?ref=base123"));
+        assert!(fig_blocks[0]
+            .html
+            .contains("/api/repos/pex_org/document/raw/vla-paper/figures/fig1_teaser_combined.png?ref=head456"));
+    }
+
+    #[test]
+    fn augments_markdown_diff_when_referenced_image_changes() {
+        let md = "# Results\n\n![Latency Plot](../figures/latency.png)\n";
+        let mut diff = compute_diff(md, md);
+        let mut changed_assets = HashMap::new();
+        changed_assets.insert("figures/latency.png".to_string(), "modified".to_string());
+        let ctx = ChangedAssetContext {
+            doc_path: "docs/report.md",
+            changed_assets: &changed_assets,
+            owner: "pex_org",
+            repo: "document",
+            base_ref: "base1",
+            head_ref: "head2",
+        };
+        augment_diff_with_changed_figures(&mut diff, md, md, false, &ctx);
+
+        assert_eq!(diff.preview_highlights.len(), 1);
+        assert!(diff.preview_highlights[0].is_figure);
+        assert_eq!(
+            diff.preview_highlights[0].asset_path.as_deref(),
+            Some("figures/latency.png")
+        );
+        assert!(diff
+            .rich_blocks
+            .iter()
+            .any(|b| b.status == "modified" && b.html.contains("figure-diff-block")));
     }
 }
