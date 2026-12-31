@@ -23,6 +23,7 @@ import { isEnterSubmit } from '../utils/keyboard';
 export type RailTab = 'staging' | 'submitted';
 
 interface Props {
+  providerLabel?: string;
   activeTab: RailTab;
   onTabChange: (tab: RailTab) => void;
   repoFullName: string;
@@ -65,6 +66,7 @@ export function formatStagedAsText(
 }
 
 export const AnnotationRail: React.FC<Props> = ({
+  providerLabel = 'Gitea',
   activeTab,
   onTabChange,
   repoFullName,
@@ -169,7 +171,7 @@ export const AnnotationRail: React.FC<Props> = ({
     if (ok) {
       setManualCopyText(null);
       setCopiedRemote(true);
-      onNotify('已复制 Gitea 未解决批注为 Agent 指令', 'success');
+      onNotify(`已复制 ${providerLabel} 未解决批注为 Agent 指令`, 'success');
       if (copiedRemoteTimerRef.current) window.clearTimeout(copiedRemoteTimerRef.current);
       copiedRemoteTimerRef.current = window.setTimeout(() => setCopiedRemote(false), 2200);
     } else {
@@ -495,7 +497,7 @@ export const AnnotationRail: React.FC<Props> = ({
               style={{ flex: 1 }}
               disabled={unresolvedCount === 0}
               onClick={() => void handleCopyRemote()}
-              title="将 Gitea 上未解决的批注复制为 Agent 指令"
+              title={`将 ${providerLabel} 上未解决的批注复制为 Agent 指令`}
             >
               {copiedRemote ? <Check size={13} /> : <Bot size={13} />}
               {copiedRemote ? '已复制 Agent 指令' : `复制 Agent 指令 (${unresolvedCount})`}
@@ -530,7 +532,7 @@ export const AnnotationRail: React.FC<Props> = ({
                   lineHeight: 1.7,
                 }}
               >
-                Gitea 暂无未解决批注。
+                {providerLabel} 暂无未解决批注。
                 <br />
                 在<strong>「暂存区」</strong>攒好批注后点击「创建合并 Issue」即可一键提交。
               </div>
@@ -601,7 +603,7 @@ export const AnnotationRail: React.FC<Props> = ({
                         rel="noopener noreferrer"
                         style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11.5 }}
                       >
-                        Gitea <ExternalLink size={11} />
+                        {providerLabel} <ExternalLink size={11} />
                       </a>
                     )}
                   </div>

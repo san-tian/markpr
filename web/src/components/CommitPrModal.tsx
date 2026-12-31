@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { GitBranch, GitPullRequest, Loader2, X } from 'lucide-react';
-import type { GiteaBranch, GiteaPullRequest } from '../types';
+import type { ForgeProvider, GiteaBranch, GiteaPullRequest } from '../types';
 
 interface Props {
+  provider: ForgeProvider;
   filePath: string;
   defaultBranch: string;
   branches: GiteaBranch[];
@@ -20,6 +21,7 @@ interface Props {
 }
 
 export const CommitPrModal: React.FC<Props> = ({
+  provider,
   filePath,
   defaultBranch,
   branches,
@@ -36,6 +38,7 @@ export const CommitPrModal: React.FC<Props> = ({
   const [prDraft, setPrDraft] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const providerLabel = provider === 'github' ? 'GitHub' : 'Gitea';
 
   const branchOptions = branches.some((b) => b.name === directBranch)
     ? branches.map((b) => b.name)
@@ -60,7 +63,7 @@ export const CommitPrModal: React.FC<Props> = ({
         <div className="modal-header">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
             {mode === 'pr' ? <GitPullRequest size={16} /> : <GitBranch size={16} />}
-            保存并提交到 Gitea
+            保存并提交到 {providerLabel}
           </span>
           <button type="button" className="btn btn-ghost btn-icon" onClick={onClose}>
             <X size={16} />
@@ -146,7 +149,9 @@ export const CommitPrModal: React.FC<Props> = ({
                   checked={prDraft}
                   onChange={(e) => setPrDraft(e.target.checked)}
                 />
-                标记为草稿 PR（自动加 WIP: 前缀）
+                {provider === 'github'
+                  ? '标记为 Draft Pull Request（草稿 PR）'
+                  : '标记为草稿 PR（自动加 WIP: 前缀）'}
               </label>
             </>
           )}
@@ -165,7 +170,7 @@ export const CommitPrModal: React.FC<Props> = ({
           <button type="submit" className="btn btn-primary" disabled={saving}>
             {saving && <Loader2 size={14} />}
             {saving
-              ? '正在写入 Gitea...'
+              ? `正在写入 ${providerLabel}...`
               : mode === 'pr'
                 ? activePr
                   ? `提交到 PR #${activePr.number}`

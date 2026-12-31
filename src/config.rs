@@ -4,7 +4,7 @@ use clap::{Args, Parser, Subcommand};
 #[command(
     name = "markpr",
     version,
-    about = "Gitea/Forgejo-native Markdown studio for editing, rich diffs, annotations, and AI-agent review loops"
+    about = "Gitea/Forgejo & GitHub-native Markdown and LaTeX studio for editing, rich diffs, annotations, and AI-agent review loops"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -45,6 +45,10 @@ pub struct ServeArgs {
     #[arg(long, env = "MARKPR_DEFAULT_TOKEN")]
     pub default_token: Option<String>,
 
+    /// Optional fallback GitHub Personal Access Token for private single-user deployments
+    #[arg(long, env = "MARKPR_DEFAULT_GITHUB_TOKEN")]
+    pub default_github_token: Option<String>,
+
     /// Whether users can specify a custom Gitea URL in the browser UI
     #[arg(long, env = "MARKPR_ALLOW_CUSTOM_URL", default_value_t = true)]
     pub allow_custom_url: bool,
@@ -73,6 +77,7 @@ impl Default for ServeArgs {
             default_gitea_url: std::env::var("MARKPR_DEFAULT_GITEA_URL").ok().filter(|s| !s.trim().is_empty()),
             public_gitea_url: std::env::var("MARKPR_PUBLIC_GITEA_URL").ok().filter(|s| !s.trim().is_empty()),
             default_token: std::env::var("MARKPR_DEFAULT_TOKEN").ok().filter(|s| !s.trim().is_empty()),
+            default_github_token: std::env::var("MARKPR_DEFAULT_GITHUB_TOKEN").ok().filter(|s| !s.trim().is_empty()),
             allow_custom_url: std::env::var("MARKPR_ALLOW_CUSTOM_URL")
                 .map(|v| !matches!(v.to_lowercase().as_str(), "0" | "false" | "no"))
                 .unwrap_or(true),
@@ -91,13 +96,17 @@ impl Default for ServeArgs {
 
 #[derive(Args, Debug, Clone)]
 pub struct GiteaCliAuth {
-    /// Gitea base URL
-    #[arg(long, env = "GITEA_URL")]
-    pub gitea_url: String,
+    /// Forge provider: auto (detect from URL), gitea, or github
+    #[arg(long, env = "MARKPR_PROVIDER", default_value = "auto")]
+    pub provider: String,
 
-    /// Gitea personal access token
+    /// Gitea/Forgejo or GitHub base URL (defaults to https://github.com when --provider github)
+    #[arg(long, alias = "url", env = "GITEA_URL")]
+    pub gitea_url: Option<String>,
+
+    /// Personal access token (falls back to GITHUB_TOKEN when targeting GitHub)
     #[arg(long, env = "GITEA_TOKEN")]
-    pub token: String,
+    pub token: Option<String>,
 
     /// Target repository in owner/repo format
     #[arg(long, short = 'r')]
@@ -140,7 +149,7 @@ pub enum ReviewCommands {
 
 #[derive(Subcommand, Debug)]
 pub enum PrCommands {
-    /// Open a pull request in Gitea
+    /// Open a pull request in Gitea or GitHub
     Open {
         #[command(flatten)]
         auth: GiteaCliAuth,
@@ -160,6 +169,10 @@ pub enum PrCommands {
         /// PR description
         #[arg(long, default_value = "")]
         body: String,
+
+        /// Open as a draft pull request
+        #[arg(long, default_value_t = false)]
+        draft: bool,
     },
 }
 
@@ -169,6 +182,7 @@ pub struct AppConfig {
     pub default_gitea_url: Option<String>,
     pub public_gitea_url: Option<String>,
     pub default_token: Option<String>,
+    pub default_github_token: Option<String>,
     pub allow_custom_url: bool,
     pub tectonic_bin: Option<String>,
     pub tectonic_cache_dir: Option<String>,
@@ -187,6 +201,7 @@ impl From<ServeArgs> for AppConfig {
                 .public_gitea_url
                 .map(|s| s.trim_end_matches('/').to_string()),
             default_token: args.default_token.filter(|s| !s.trim().is_empty()),
+            default_github_token: args.default_github_token.filter(|s| !s.trim().is_empty()),
             allow_custom_url: args.allow_custom_url,
             tectonic_bin: args.tectonic_bin.filter(|s| !s.trim().is_empty()),
             tectonic_cache_dir: args.tectonic_cache_dir.filter(|s| !s.trim().is_empty()),

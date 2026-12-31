@@ -19,7 +19,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, buildAuthHeaders } from '../api';
 import { mergeNormalizedPdfRects, parseQuotePage } from '../utils/highlights';
 import { isEnterSubmit } from '../utils/keyboard';
 import type {
@@ -666,9 +666,7 @@ export const LatexReader: React.FC<Props> = ({
   async function handleDownloadPdf() {
     if (!compileResult?.pdf_url) return;
     try {
-      const headers: Record<string, string> = {};
-      if (conn.url) headers['X-Gitea-Url'] = conn.url;
-      if (conn.token) headers['X-Gitea-Token'] = conn.token;
+      const headers = buildAuthHeaders(conn);
       const res = await fetch(compileResult.pdf_url, { headers });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();

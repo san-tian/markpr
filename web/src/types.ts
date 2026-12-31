@@ -1,14 +1,18 @@
+export type ForgeProvider = 'gitea' | 'github';
+
 export interface ServerConfig {
   version: string;
   default_gitea_url: string;
   allow_custom_url: boolean;
   has_default_token: boolean;
+  has_default_github_token?: boolean;
   latex_available?: boolean;
 }
 
 export interface GiteaConnection {
   url: string;
   token: string;
+  provider?: ForgeProvider;
 }
 
 export interface GiteaUser {

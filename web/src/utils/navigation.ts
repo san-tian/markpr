@@ -426,7 +426,7 @@ export function saveLastLocation(loc: NavLocation): void {
 }
 
 export function formatDocumentTitle(loc: NavLocation | null): string {
-  if (!loc || !loc.repo) return 'MarkPR — Gitea Document Studio';
+  if (!loc || !loc.repo) return 'MarkPR — Document Studio';
   const baseName = loc.path ? loc.path.split('/').pop() || loc.path : '';
   if (loc.pr) {
     const viewLabel = loc.mode === 'read' ? '预览' : loc.split ? '分屏' : 'Diff';

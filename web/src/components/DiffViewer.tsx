@@ -405,7 +405,7 @@ export const DiffViewer: React.FC<Props> = ({
                           <button
                             className="btn btn-sm"
                             onClick={() => openBlockComment(block)}
-                            title="在此段落落一条 Gitea PR Review 批注"
+                            title="在此段落落一条 PR Review 批注"
                           >
                             <MessageSquarePlus size={12} /> 批注
                           </button>
@@ -417,7 +417,7 @@ export const DiffViewer: React.FC<Props> = ({
                     <button
                       className="btn btn-sm block-annotate-btn"
                       onClick={() => openBlockComment(block)}
-                      title="在此段落落一条 Gitea PR Review 批注"
+                      title="在此段落落一条 PR Review 批注"
                     >
                       <MessageSquarePlus size={12} /> 批注
                     </button>
@@ -541,7 +541,7 @@ export const DiffViewer: React.FC<Props> = ({
                       {activeCommentTarget?.key === rowKey && (
                         <div className="inline-diff-composer">
                           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
-                            在第 <strong>L{targetLine}</strong> 行提交 Gitea PR 行级评论
+                            在第 <strong>L{targetLine}</strong> 行提交 PR 行级评论
                           </div>
                           <textarea
                             className="textarea-input"

@@ -21,7 +21,7 @@ use crate::diff::{
     ChangedAssetContext, DiffResult,
 };
 use crate::error::{AppError, Result};
-use crate::gitea::{CreateReviewCommentInput, GiteaClient};
+use crate::gitea::{extract_url_host, CreateReviewCommentInput, ForgeProvider, GiteaClient};
 use crate::html::{
     decode_preview_ref, extract_html_toc, infer_preview_content_type, is_html_path,
     should_sandbox_preview,
@@ -124,17 +124,41 @@ fn parse_cookie<'a>(headers: &'a HeaderMap, key: &str) -> Option<String> {
 }
 
 fn client_from_headers(state: &AppState, headers: &HeaderMap) -> Result<GiteaClient> {
+    let header_provider = headers
+        .get("x-markpr-provider")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let cookie_provider = parse_cookie(headers, "markpr_provider").filter(|s| !s.is_empty());
+
     let header_url = headers
         .get("x-gitea-url")
+        .or_else(|| headers.get("x-markpr-url"))
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| parse_cookie(headers, "markpr_url").filter(|s| !s.is_empty()));
+        .filter(|s| !s.is_empty());
+    let cookie_url = parse_cookie(headers, "markpr_url").filter(|s| !s.is_empty());
+
+    let explicit_provider = ForgeProvider::from_str_opt(
+        header_provider
+            .as_deref()
+            .or_else(|| if header_url.is_none() { cookie_provider.as_deref() } else { None }),
+    );
 
     let url = if state.config.allow_custom_url {
         header_url
+            .clone()
+            .or_else(|| {
+                if explicit_provider == Some(ForgeProvider::GitHub) {
+                    Some("https://github.com".to_string())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| cookie_url.clone())
             .or_else(|| state.config.default_gitea_url.clone())
-            .ok_or_else(|| AppError::BadRequest("Missing Gitea URL".into()))?
+            .ok_or_else(|| AppError::BadRequest("Missing Gitea or GitHub URL".into()))?
     } else {
         state
             .config
@@ -143,26 +167,80 @@ fn client_from_headers(state: &AppState, headers: &HeaderMap) -> Result<GiteaCli
             .ok_or_else(|| AppError::Internal("Server default Gitea URL not configured".into()))?
     };
 
+    let provider = explicit_provider.unwrap_or_else(|| ForgeProvider::detect_from_url(&url));
+
     // If user typed the public Gitea URL and server has an internal default URL, translate transparently
-    let effective_url = match (&state.config.public_gitea_url, &state.config.default_gitea_url) {
-        (Some(pub_u), Some(int_u))
-            if url.trim_end_matches('/') == pub_u.trim_end_matches('/') =>
-        {
-            int_u.clone()
+    let effective_url = if provider == ForgeProvider::Gitea {
+        match (&state.config.public_gitea_url, &state.config.default_gitea_url) {
+            (Some(pub_u), Some(int_u))
+                if url.trim_end_matches('/') == pub_u.trim_end_matches('/') =>
+            {
+                int_u.clone()
+            }
+            _ => url.clone(),
         }
-        _ => url,
+    } else {
+        url.clone()
     };
 
-    let token = headers
+    let header_token = headers
         .get("x-gitea-token")
+        .or_else(|| headers.get("x-markpr-token"))
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| parse_cookie(headers, "markpr_token").filter(|s| !s.is_empty()))
-        .or_else(|| state.config.default_token.clone())
-        .ok_or_else(|| AppError::Unauthorized("Please provide a Gitea Personal Access Token".into()))?;
+        .filter(|s| !s.is_empty());
 
-    GiteaClient::new(&effective_url, &token, state.config.public_gitea_url.clone())
+    // Only reuse markpr_token cookie when no conflicting URL was explicitly supplied in headers
+    let allow_cookie_token = match (&header_url, &cookie_url) {
+        (None, _) => true,
+        (Some(hu), Some(cu)) => hu.trim_end_matches('/') == cu.trim_end_matches('/'),
+        (Some(_), None) => false,
+    };
+    let cookie_token = if allow_cookie_token {
+        parse_cookie(headers, "markpr_token").filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+
+    // Never leak server default tokens across unrelated hosts or providers
+    let matches_default_gitea = provider == ForgeProvider::Gitea
+        && state
+            .config
+            .default_gitea_url
+            .as_deref()
+            .map(|d| effective_url.trim_end_matches('/') == d.trim_end_matches('/'))
+            .unwrap_or(false);
+    let matches_github_com = provider == ForgeProvider::GitHub
+        && matches!(
+            extract_url_host(&effective_url).as_str(),
+            "github.com" | "www.github.com" | "api.github.com"
+        );
+
+    let fallback_token = if matches_default_gitea {
+        state.config.default_token.clone()
+    } else if matches_github_com {
+        state.config.default_github_token.clone()
+    } else {
+        None
+    };
+
+    let token = header_token
+        .or(cookie_token)
+        .or(fallback_token)
+        .ok_or_else(|| {
+            AppError::Unauthorized(format!(
+                "Please provide a {} Personal Access Token",
+                provider.display_name()
+            ))
+        })?;
+
+    let public_url = if provider == ForgeProvider::Gitea {
+        state.config.public_gitea_url.clone()
+    } else {
+        None
+    };
+
+    GiteaClient::new_with_provider(&effective_url, &token, public_url, provider)
 }
 
 async fn health() -> Json<Value> {
@@ -181,6 +259,7 @@ async fn public_config(State(state): State<AppState>) -> Json<Value> {
         "default_gitea_url": suggested_url,
         "allow_custom_url": state.config.allow_custom_url,
         "has_default_token": state.config.default_token.is_some(),
+        "has_default_github_token": state.config.default_github_token.is_some(),
         "latex_available": find_latex_compiler(&state.config).is_some(),
     }))
 }
@@ -188,15 +267,28 @@ async fn public_config(State(state): State<AppState>) -> Json<Value> {
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Response> {
     let client = client_from_headers(&state, &headers)?;
     let (user, version) = tokio::try_join!(client.current_user(), client.version())?;
+    let provider_str = client.provider().as_str();
     let mut resp = Json(json!({
         "user": user,
+        "provider": provider_str,
+        "server_version": version,
         "gitea_version": version,
     }))
     .into_response();
 
+    if let Ok(val) = format!(
+        "markpr_provider={}; Path=/api; HttpOnly; SameSite=Lax",
+        provider_str
+    )
+    .parse()
+    {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+
     // Persist session cookies scoped to /api so browser <img> asset requests authenticate cleanly
     if let Some(u) = headers
         .get("x-gitea-url")
+        .or_else(|| headers.get("x-markpr-url"))
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
@@ -212,6 +304,7 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Respons
     }
     if let Some(t) = headers
         .get("x-gitea-token")
+        .or_else(|| headers.get("x-markpr-token"))
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
@@ -224,6 +317,9 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Respons
         {
             resp.headers_mut().append(header::SET_COOKIE, val);
         }
+    } else if let Ok(val) = "markpr_token=; Path=/api; Max-Age=0; HttpOnly; SameSite=Lax".parse() {
+        // Clear any stale token cookie when switching to a connection backed by server default token
+        resp.headers_mut().append(header::SET_COOKIE, val);
     }
     Ok(resp)
 }
@@ -592,16 +688,19 @@ async fn save_file(
                     .pr_title
                     .filter(|t| !t.trim().is_empty())
                     .unwrap_or_else(|| format!("docs: update {path}"));
-                let title = if req.pr_draft && !raw_title.starts_with("WIP:") {
-                    format!("WIP: {raw_title}")
-                } else {
-                    raw_title
-                };
                 let body = req
                     .pr_body
                     .unwrap_or_else(|| format!("Edited `{path}` via MarkPR."));
                 client
-                    .create_pull(&owner, &repo, &title, &body, &existing_branch, &req.base_branch)
+                    .create_pull(
+                        &owner,
+                        &repo,
+                        &raw_title,
+                        &body,
+                        &existing_branch,
+                        &req.base_branch,
+                        req.pr_draft,
+                    )
                     .await?
             }
         };
@@ -646,18 +745,21 @@ async fn save_file(
         .pr_title
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| format!("docs: update {path}"));
-    let title = if req.pr_draft && !raw_title.starts_with("WIP:") {
-        format!("WIP: {raw_title}")
-    } else {
-        raw_title
-    };
     let body = req
         .pr_body
         .filter(|b| !b.trim().is_empty())
         .unwrap_or_else(|| format!("Document edit for `{path}` submitted via MarkPR."));
 
     let pr = client
-        .create_pull(&owner, &repo, &title, &body, &new_branch, &req.base_branch)
+        .create_pull(
+            &owner,
+            &repo,
+            &raw_title,
+            &body,
+            &new_branch,
+            &req.base_branch,
+            req.pr_draft,
+        )
         .await?;
 
     Ok(Json(json!({
@@ -1367,53 +1469,52 @@ pub async fn collect_annotations(
             client.list_issue_comments(owner, repo, pr_num),
         )?;
 
-        for rev in reviews {
-            if let Ok(comments) = client.list_review_comments(owner, repo, pr_num, rev.id).await {
-                for c in comments {
-                    if let Some(pf) = path_filter {
-                        if !c.path.is_empty() && c.path != pf {
-                            continue;
-                        }
-                    }
-                    let parsed = parse_annotated_body(&c.body);
-                    let default_line = if c.position > 0 {
-                        c.position as usize
-                    } else if c.original_position > 0 {
-                        c.original_position as usize
-                    } else {
-                        1
-                    };
-                    let (ls, le, quote, kind) = if let Some(ref a) = parsed.anchor {
-                        let (rs, re) = file_content
-                            .map(|fc| reanchor_lines(fc, a))
-                            .unwrap_or((a.line_start, a.line_end));
-                        (rs, re, a.quote.clone(), a.kind.clone())
-                    } else {
-                        (default_line, default_line, String::new(), "comment".into())
-                    };
-                    let (author, avatar_url) = c
-                        .user
-                        .map(|u| (u.login, u.avatar_url))
-                        .unwrap_or_else(|| ("unknown".into(), String::new()));
-
-                    items.push(UnifiedAnnotation {
-                        id: format!("pr-rev-{}", c.id),
-                        source: "pr_review".into(),
-                        issue_or_pr: pr_num,
-                        path: c.path,
-                        line_start: ls,
-                        line_end: le,
-                        quote,
-                        kind,
-                        body: parsed.comment_body,
-                        author,
-                        avatar_url,
-                        created_at: c.created_at,
-                        resolved: c.resolver.is_some(),
-                        html_url: c.html_url.unwrap_or_default(),
-                    });
+        let review_comments = client
+            .list_all_pull_review_comments(owner, repo, pr_num, &reviews)
+            .await;
+        for c in review_comments {
+            if let Some(pf) = path_filter {
+                if !c.path.is_empty() && c.path != pf {
+                    continue;
                 }
             }
+            let parsed = parse_annotated_body(&c.body);
+            let default_line = if c.position > 0 {
+                c.position as usize
+            } else if c.original_position > 0 {
+                c.original_position as usize
+            } else {
+                1
+            };
+            let (ls, le, quote, kind) = if let Some(ref a) = parsed.anchor {
+                let (rs, re) = file_content
+                    .map(|fc| reanchor_lines(fc, a))
+                    .unwrap_or((a.line_start, a.line_end));
+                (rs, re, a.quote.clone(), a.kind.clone())
+            } else {
+                (default_line, default_line, String::new(), "comment".into())
+            };
+            let (author, avatar_url) = c
+                .user
+                .map(|u| (u.login, u.avatar_url))
+                .unwrap_or_else(|| ("unknown".into(), String::new()));
+
+            items.push(UnifiedAnnotation {
+                id: format!("pr-rev-{}", c.id),
+                source: "pr_review".into(),
+                issue_or_pr: pr_num,
+                path: c.path,
+                line_start: ls,
+                line_end: le,
+                quote,
+                kind,
+                body: parsed.comment_body,
+                author,
+                avatar_url,
+                created_at: c.created_at,
+                resolved: c.resolver.is_some(),
+                html_url: c.html_url.unwrap_or_default(),
+            });
         }
 
         for c in conv_comments {
@@ -1755,6 +1856,7 @@ mod tests {
             default_gitea_url: Some("http://127.0.0.1:3000".into()),
             public_gitea_url: Some("https://git.example.com".into()),
             default_token: None,
+            default_github_token: None,
             allow_custom_url: true,
             tectonic_bin: None,
             tectonic_cache_dir: None,
@@ -1854,5 +1956,51 @@ mod tests {
             .headers()
             .get(header::CONTENT_SECURITY_POLICY)
             .is_none());
+    }
+
+    #[test]
+    fn default_gitea_token_never_leaks_to_github_or_other_hosts() {
+        let state = AppState {
+            config: Arc::new(AppConfig {
+                bind: "127.0.0.1:0".into(),
+                default_gitea_url: Some("http://127.0.0.1:3000".into()),
+                public_gitea_url: Some("https://git.example.com".into()),
+                default_token: Some("gitea-secret-token".into()),
+                default_github_token: None,
+                allow_custom_url: true,
+                tectonic_bin: None,
+                tectonic_cache_dir: None,
+                tectonic_offline: false,
+                latex_work_dir: "/tmp/markpr-latex-test".into(),
+            }),
+        };
+
+        // 1. Default Gitea URL can use default_token
+        let mut h_gitea = HeaderMap::new();
+        h_gitea.insert("x-gitea-url", "https://git.example.com".parse().unwrap());
+        let gitea_client = client_from_headers(&state, &h_gitea).unwrap();
+        assert_eq!(gitea_client.provider(), ForgeProvider::Gitea);
+
+        // 2. GitHub URL without explicit token MUST NOT fall back to Gitea's default_token
+        let mut h_github = HeaderMap::new();
+        h_github.insert("x-gitea-url", "https://github.com".parse().unwrap());
+        h_github.insert("x-markpr-provider", "github".parse().unwrap());
+        let err = client_from_headers(&state, &h_github).err().unwrap();
+        assert!(matches!(err, AppError::Unauthorized(_)));
+
+        // 3. Stale Gitea token cookie MUST NOT be sent when header explicitly switches to GitHub URL
+        h_github.insert(
+            header::COOKIE,
+            "markpr_url=https%3A%2F%2Fgit.example.com; markpr_token=stale-gitea-tok"
+                .parse()
+                .unwrap(),
+        );
+        let err = client_from_headers(&state, &h_github).err().unwrap();
+        assert!(matches!(err, AppError::Unauthorized(_)));
+
+        // 4. Explicit GitHub token succeeds with GitHub provider
+        h_github.insert("x-gitea-token", "ghp_real_user_token".parse().unwrap());
+        let gh_client = client_from_headers(&state, &h_github).unwrap();
+        assert_eq!(gh_client.provider(), ForgeProvider::GitHub);
     }
 }

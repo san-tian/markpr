@@ -22,7 +22,7 @@ import {
   Share2,
   Sun,
 } from 'lucide-react';
-import { api } from './api';
+import { api, detectProviderFromUrl, resolveProvider } from './api';
 import { AnnotationRail, type RailTab } from './components/AnnotationRail';
 import { CommitPrModal } from './components/CommitPrModal';
 import { ConnectModal } from './components/ConnectModal';
@@ -65,6 +65,7 @@ import {
 import type {
   DiffResult,
   FileResponse,
+  ForgeProvider,
   GiteaBranch,
   GiteaConnection,
   GiteaIssue,
@@ -109,8 +110,10 @@ export default function App() {
     return { url: '', token: '' };
   });
   const [user, setUser] = useState<GiteaUser | null>(null);
+  const [provider, setProvider] = useState<ForgeProvider>(() => resolveProvider(conn));
   const [giteaVersion, setGiteaVersion] = useState<string>('');
   const [showConnectModal, setShowConnectModal] = useState(false);
+  const providerLabel = provider === 'github' ? 'GitHub' : 'Gitea';
 
   // Navigation state
   const [showLeft, setShowLeft] = useState(true);
@@ -216,16 +219,32 @@ export default function App() {
       try {
         const cfg = await api.getConfig();
         setServerConfig(cfg);
+        const effectiveUrl = conn.url || cfg.default_gitea_url;
+        const effectiveProvider = conn.provider ?? detectProviderFromUrl(effectiveUrl);
         const effectiveConn: GiteaConnection = {
-          url: conn.url || cfg.default_gitea_url,
+          url: effectiveUrl,
           token: conn.token,
+          provider: effectiveProvider,
         };
-        if (effectiveConn.url && (effectiveConn.token || cfg.has_default_token)) {
+        const isDefaultGitea =
+          effectiveProvider === 'gitea' &&
+          Boolean(cfg.default_gitea_url) &&
+          effectiveUrl.trim().replace(/\/+$/, '') ===
+            cfg.default_gitea_url.trim().replace(/\/+$/, '');
+        const isPublicGithub =
+          effectiveProvider === 'github' &&
+          /^https?:\/\/(www\.|api\.)?github\.com\/?$/i.test(effectiveUrl.trim());
+        const hasFallbackToken =
+          (isDefaultGitea && cfg.has_default_token) ||
+          (isPublicGithub && Boolean(cfg.has_default_github_token));
+        if (effectiveConn.url && (effectiveConn.token || hasFallbackToken)) {
           try {
             const res = await api.getMe(effectiveConn);
-            setConn(effectiveConn);
+            const resolvedProv = res.provider ?? effectiveProvider;
+            setConn({ ...effectiveConn, provider: resolvedProv });
+            setProvider(resolvedProv);
             setUser(res.user);
-            setGiteaVersion(res.gitea_version);
+            setGiteaVersion(res.server_version || res.gitea_version);
             return;
           } catch {
             // Fall through to connect modal
@@ -813,6 +832,27 @@ export default function App() {
     }
   };
 
+  const handleOpenRepoByName = async (fullName: string) => {
+    const parts = fullName.split('/').map((s) => s.trim()).filter(Boolean);
+    if (parts.length < 2) {
+      notify('请输入 owner/repo 格式的仓库名', 'error');
+      return;
+    }
+    const [owner, name] = parts;
+    try {
+      const { repo } = await api.getRepo(conn, owner, name);
+      setRepos((prev) =>
+        prev.some((r) => r.full_name.toLowerCase() === repo.full_name.toLowerCase())
+          ? prev
+          : [repo, ...prev],
+      );
+      await handleSelectRepo(repo);
+      notify(`已打开仓库 ${repo.full_name}`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : `无法打开仓库 ${owner}/${name}`, 'error');
+    }
+  };
+
   const handleSelectBranch = async (branch: string) => {
     if (!selectedRepo) return;
     const seq = ++navSeqRef.current;
@@ -1309,7 +1349,7 @@ export default function App() {
     await loadRepoData(conn, selectedRepo, nextBranch);
 
     if (res.pr) {
-      notify(`已提交并落到 Gitea PR #${res.pr.number}`);
+      notify(`已提交并落到 ${providerLabel} PR #${res.pr.number}`);
       await handleSelectPr(res.pr);
     } else {
       setActivePrDetail(null);
@@ -1421,7 +1461,7 @@ export default function App() {
     );
     persistStaged([]);
     setRailTab('submitted');
-    notify(`已合并创建 Gitea Issue #${res.issue.number}（含 ${res.count} 条批注）`);
+    notify(`已合并创建 ${providerLabel} Issue #${res.issue.number}（含 ${res.count} 条批注）`);
     const issRes = await api.listIssues(conn, selectedRepo.owner.login, selectedRepo.name, 'open');
     setIssues(issRes.issues);
     await loadAnnotations(selectedRepo, activeFilePath, activePrDetail?.pr.number, activeRef);
@@ -1484,7 +1524,7 @@ export default function App() {
     );
     notify(
       res.delivery === 'pr_review_comment'
-        ? `已落盘到 Gitea PR #${activePrDetail.pr.number} 行级 Review`
+        ? `已落盘到 ${providerLabel} PR #${activePrDetail.pr.number} 行级 Review`
         : `该行不在 Diff 变更块内，已自动落盘为 PR #${activePrDetail.pr.number} 锚点评论`,
     );
     await loadAnnotations(
@@ -1671,17 +1711,17 @@ export default function App() {
               href={activePrDetail ? activePrDetail.pr.html_url : fileData.file.html_url}
               target="_blank"
               rel="noopener noreferrer"
-              title="在 Gitea 中打开"
+              title={`在 ${providerLabel} 中打开`}
             >
-              <span className="topbar-btn-label">Gitea</span> <ExternalLink size={12} />
+              <span className="topbar-btn-label">{providerLabel}</span> <ExternalLink size={12} />
             </a>
           )}
           <button
             className="btn btn-sm"
             onClick={() => setShowConnectModal(true)}
-            title={user ? `已连接 ${conn.url} (Gitea ${giteaVersion})` : '连接 Gitea'}
+            title={user ? `已连接 ${conn.url} (${providerLabel} ${giteaVersion})` : '连接托管平台'}
           >
-            <Link2 size={13} /> {user ? `@${user.login}` : '连接 Gitea'}
+            <Link2 size={13} /> {user ? `${providerLabel} · @${user.login}` : '连接平台'}
           </button>
           <button
             className="btn btn-ghost btn-icon"
@@ -1714,6 +1754,7 @@ export default function App() {
             repos={repos}
             selectedRepo={selectedRepo}
             onSelectRepo={(r) => void handleSelectRepo(r)}
+            onOpenRepoByName={handleOpenRepoByName}
             branches={branches}
             currentBranch={currentBranch}
             onSelectBranch={(b) => void handleSelectBranch(b)}
@@ -1927,7 +1968,7 @@ export default function App() {
               <BookOpen size={40} strokeWidth={1.4} />
               <h2>欢迎使用 MarkPR</h2>
               <p>
-                从左侧选择一篇 Markdown、LaTeX（.tex）或 HTML（.html）文档开始阅读、划词批注、查看实时排版或编辑；或者切换到 PR 标签页审阅 Agent 与协作者提交的改动。所有编辑与批注都原生落盘到你的私有 Gitea。
+                从左侧选择一篇 Markdown、LaTeX（.tex）或 HTML（.html）文档开始阅读、划词批注、查看实时排版或编辑；或者切换到 PR 标签页审阅 Agent 与协作者提交的改动。所有编辑与批注都原生落盘到你的 {providerLabel} 仓库。
               </p>
               {selectedRepo && (
                 <button className="btn btn-primary" onClick={() => setShowNewFileModal(true)}>
@@ -2223,6 +2264,7 @@ export default function App() {
 
         {showRight && (
           <AnnotationRail
+            providerLabel={providerLabel}
             activeTab={railTab}
             onTabChange={setRailTab}
             repoFullName={selectedRepo?.full_name ?? ''}
@@ -2303,19 +2345,47 @@ export default function App() {
           serverConfig={serverConfig}
           canClose={!!user}
           onClose={() => setShowConnectModal(false)}
-          onConnected={(nextConn, nextUser, ver) => {
+          onConnected={(nextConn, nextUser, ver, nextProvider) => {
+            const changedTarget =
+              nextProvider !== provider ||
+              nextConn.url.trim().replace(/\/+$/, '') !== conn.url.trim().replace(/\/+$/, '');
+            if (changedTarget) {
+              setRepos([]);
+              setSelectedRepo(null);
+              setBranches([]);
+              setTree([]);
+              setTreeContextKey('');
+              setPulls([]);
+              setIssues([]);
+              setActivePrDetail(null);
+              setPullDiff(null);
+              setPrSplitPreview(false);
+              setActiveFilePath(null);
+              setFileData(null);
+              setDraftDiff(null);
+              setAnnotations([]);
+              setStagedAnnotations([]);
+              setMode('read');
+              lastSyncedNavKeyRef.current = '';
+              if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+                window.history.replaceState(null, '', '/');
+              }
+            }
             setConn(nextConn);
             localStorage.setItem(STORAGE_CONN_KEY, JSON.stringify(nextConn));
             setUser(nextUser);
+            setProvider(nextProvider);
             setGiteaVersion(ver);
             setShowConnectModal(false);
-            notify(`已连接到 Gitea ${ver} (@${nextUser.login})`);
+            const label = nextProvider === 'github' ? 'GitHub' : 'Gitea';
+            notify(`已连接到 ${label} (${ver}) · @${nextUser.login}`, 'success');
           }}
         />
       )}
 
       {commitModalMode && activeFilePath && (
         <CommitPrModal
+          provider={provider}
           filePath={activeFilePath}
           defaultBranch={selectedRepo?.default_branch || currentBranch || 'main'}
           branches={branches}

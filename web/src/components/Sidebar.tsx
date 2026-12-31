@@ -9,6 +9,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  FolderSearch,
   GitBranch,
   GitPullRequest,
   Globe,
@@ -40,6 +41,7 @@ interface Props {
   repos: GiteaRepo[];
   selectedRepo: GiteaRepo | null;
   onSelectRepo: (repo: GiteaRepo) => void;
+  onOpenRepoByName?: (fullName: string) => Promise<void>;
   branches: GiteaBranch[];
   currentBranch: string;
   onSelectBranch: (branch: string) => void;
@@ -145,6 +147,7 @@ export const Sidebar: React.FC<Props> = ({
   repos,
   selectedRepo,
   onSelectRepo,
+  onOpenRepoByName,
   branches,
   currentBranch,
   onSelectBranch,
@@ -177,6 +180,9 @@ export const Sidebar: React.FC<Props> = ({
   onOpenShortcuts,
 }) => {
   const [filter, setFilter] = useState('');
+  const [showOpenRepoInput, setShowOpenRepoInput] = useState(false);
+  const [customRepoInput, setCustomRepoInput] = useState('');
+  const [openingCustomRepo, setOpeningCustomRepo] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const treeScrollRef = useRef<HTMLDivElement>(null);
 
@@ -282,6 +288,18 @@ export const Sidebar: React.FC<Props> = ({
               </option>
             ))}
           </select>
+          {onOpenRepoByName && (
+            <button
+              className={`btn btn-icon ${showOpenRepoInput ? 'btn-primary' : ''}`}
+              onClick={() => {
+                setShowOpenRepoInput((v) => !v);
+                setCustomRepoInput('');
+              }}
+              title="按 owner/repo 打开任意可访问仓库（如 GitHub 组织/公开仓库）"
+            >
+              <FolderSearch size={14} />
+            </button>
+          )}
           <button
             className="btn btn-icon"
             onClick={onRefresh}
@@ -291,6 +309,41 @@ export const Sidebar: React.FC<Props> = ({
             <RefreshCw size={14} />
           </button>
         </div>
+
+        {showOpenRepoInput && onOpenRepoByName && (
+          <form
+            style={{ display: 'flex', gap: 4 }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const clean = customRepoInput.trim().replace(/^https?:\/\/[^/]+\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+              if (!clean.includes('/')) return;
+              setOpeningCustomRepo(true);
+              try {
+                await onOpenRepoByName(clean);
+                setShowOpenRepoInput(false);
+                setCustomRepoInput('');
+              } finally {
+                setOpeningCustomRepo(false);
+              }
+            }}
+          >
+            <input
+              className="text-input"
+              style={{ flex: 1, fontSize: 12, padding: '4px 8px' }}
+              autoFocus
+              placeholder="owner/repo（支持直接粘贴仓库 URL）"
+              value={customRepoInput}
+              onChange={(e) => setCustomRepoInput(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="btn btn-sm btn-primary"
+              disabled={openingCustomRepo || !customRepoInput.trim().includes('/')}
+            >
+              {openingCustomRepo ? '...' : '打开'}
+            </button>
+          </form>
+        )}
 
         {activeTab === 'files' && selectedRepo && (
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>

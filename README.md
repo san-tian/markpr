@@ -2,9 +2,9 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-**Gitea / Forgejo-native Markdown & LaTeX Document Studio for Human + AI Agent Collaboration.**
+**Gitea / Forgejo & GitHub-native Markdown & LaTeX Document Studio for Human + AI Agent Collaboration.**
 
-MarkPR gives your self-hosted Gitea (or Forgejo) repositories a fast, editorial-grade reading, editing, rich-diffing, and inline-annotation experience — while keeping **Gitea as the single source of truth** (zero separate database!). Every edit lands cleanly as a Gitea Commit/PR, and every highlight annotation lands natively in Gitea PR Review Comments or tracking Issues.
+MarkPR gives your self-hosted Gitea / Forgejo **and GitHub (including GitHub Enterprise Server)** repositories a fast, editorial-grade reading, editing, rich-diffing, and inline-annotation experience — while keeping **Git (Gitea / GitHub) as the single source of truth** (zero separate database!). Every edit lands cleanly as a Commit/PR, and every highlight annotation lands natively in PR Review Comments or tracking Issues.
 
 ![MarkPR Reader & Inline Highlight Annotations](docs/screenshots/reader-annotations.png)
 
@@ -100,13 +100,19 @@ cargo build --release
 | `MARKPR_DEFAULT_GITEA_URL` | — | Internal/default Gitea URL used by the backend |
 | `MARKPR_PUBLIC_GITEA_URL` | — | Browser-facing Gitea URL for "Open in Gitea" links (auto-translated to internal URL on API calls) |
 | `MARKPR_ALLOW_CUSTOM_URL` | `true` | Allow users to connect to arbitrary Gitea URLs from the UI |
-| `MARKPR_DEFAULT_TOKEN` | — | Optional fallback PAT for strictly private single-user deployments |
+| `MARKPR_DEFAULT_TOKEN` | — | Optional fallback Gitea PAT for strictly private single-user deployments (only sent to `MARKPR_DEFAULT_GITEA_URL`) |
+| `MARKPR_DEFAULT_GITHUB_TOKEN` | — | Optional fallback GitHub PAT for private single-user deployments (only sent to `github.com`) |
 
 ## Agent CLI Usage
 
 ```bash
+# Gitea / Forgejo
 export GITEA_URL="http://127.0.0.1:3000"
 export GITEA_TOKEN="your-pat"
+
+# Or GitHub (auto-detected from URL, or pass --provider github with GITHUB_TOKEN)
+# export GITHUB_TOKEN="ghp_..."
+# markpr review list --provider github --repo owner/docs --pr 12
 
 # Fetch all unresolved annotations for a PR as an agent-ready prompt
 markpr review list --repo owner/docs --pr 12

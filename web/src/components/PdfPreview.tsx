@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { buildAuthHeaders } from '../api';
 import type { GiteaConnection, PdfHighlightRect, PreviewHighlight, StagedAnnotation } from '../types';
 import {
   findPdfDiffHighlights,
@@ -430,9 +431,7 @@ export const PdfPreview: React.FC<Props> = ({
 
     (async () => {
       try {
-        const headers: Record<string, string> = {};
-        if (conn.url) headers['X-Gitea-Url'] = conn.url;
-        if (conn.token) headers['X-Gitea-Token'] = conn.token;
+        const headers = buildAuthHeaders(conn);
         const res = await fetch(pdfUrl, { headers });
         if (!res.ok) {
           throw new Error(`加载 PDF 失败 (HTTP ${res.status})`);

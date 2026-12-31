@@ -1,7 +1,7 @@
 use crate::api::collect_annotations;
 use crate::config::{GiteaCliAuth, PrCommands, ReviewCommands};
 use crate::error::{AppError, Result};
-use crate::gitea::GiteaClient;
+use crate::gitea::{ForgeProvider, GiteaClient};
 
 fn split_repo(repo: &str) -> Result<(String, String)> {
     let mut parts = repo.trim().splitn(2, '/');
@@ -16,7 +16,60 @@ fn split_repo(repo: &str) -> Result<(String, String)> {
 }
 
 fn client_from_cli(auth: &GiteaCliAuth) -> Result<GiteaClient> {
-    GiteaClient::new(&auth.gitea_url, &auth.token, None)
+    let explicit_provider = ForgeProvider::from_str_opt(Some(&auth.provider));
+    let url = auth
+        .gitea_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            std::env::var("MARKPR_FORGE_URL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            if explicit_provider == Some(ForgeProvider::GitHub) {
+                Some("https://github.com".to_string())
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| {
+            AppError::BadRequest(
+                "Missing forge URL: pass --url / --gitea-url, set GITEA_URL, or pass --provider github".into(),
+            )
+        })?;
+
+    let provider = explicit_provider.unwrap_or_else(|| ForgeProvider::detect_from_url(&url));
+
+    let token = auth
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            if provider == ForgeProvider::GitHub {
+                std::env::var("GITHUB_TOKEN")
+                    .ok()
+                    .or_else(|| std::env::var("GH_TOKEN").ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| {
+            let hint = match provider {
+                ForgeProvider::GitHub => "pass --token or set GITHUB_TOKEN",
+                ForgeProvider::Gitea => "pass --token or set GITEA_TOKEN",
+            };
+            AppError::Unauthorized(format!("Missing {} token ({hint})", provider.display_name()))
+        })?;
+
+    GiteaClient::new_with_provider(&url, &token, None, provider)
 }
 
 pub async fn run_review(action: ReviewCommands) -> Result<()> {
@@ -88,11 +141,12 @@ pub async fn run_pr(action: PrCommands) -> Result<()> {
             base,
             title,
             body,
+            draft,
         } => {
             let (owner, repo) = split_repo(&auth.repo)?;
             let client = client_from_cli(&auth)?;
             let pr = client
-                .create_pull(&owner, &repo, &title, &body, &head, &base)
+                .create_pull(&owner, &repo, &title, &body, &head, &base, draft)
                 .await?;
             println!("Opened PR #{}: {} ({})", pr.number, pr.title, pr.html_url);
             if let Ok(markpr_url) = std::env::var("MARKPR_URL") {

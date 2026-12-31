@@ -2,6 +2,7 @@ import type {
   AnnotationsResponse,
   DiffResult,
   FileResponse,
+  ForgeProvider,
   GiteaBranch,
   GiteaConnection,
   GiteaIssue,
@@ -16,6 +17,47 @@ import type {
   TreeEntry,
 } from './types';
 
+export function detectProviderFromUrl(url?: string): ForgeProvider {
+  if (!url) return 'gitea';
+  try {
+    const host = new URL(url.trim()).hostname.toLowerCase();
+    if (host === 'github.com' || host === 'www.github.com' || host === 'api.github.com') {
+      return 'github';
+    }
+  } catch {
+    const lower = url.trim().toLowerCase();
+    if (
+      lower.startsWith('https://github.com') ||
+      lower.startsWith('https://api.github.com') ||
+      lower.startsWith('http://github.com')
+    ) {
+      return 'github';
+    }
+  }
+  return 'gitea';
+}
+
+export function resolveProvider(conn?: GiteaConnection | null): ForgeProvider {
+  if (conn?.provider === 'github' || conn?.provider === 'gitea') {
+    return conn.provider;
+  }
+  return detectProviderFromUrl(conn?.url);
+}
+
+export function buildAuthHeaders(conn?: GiteaConnection | null): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (conn?.url) {
+    headers['X-Gitea-Url'] = conn.url;
+  }
+  if (conn?.token) {
+    headers['X-Gitea-Token'] = conn.token;
+  }
+  if (conn?.provider) {
+    headers['X-Markpr-Provider'] = conn.provider;
+  }
+  return headers;
+}
+
 async function apiFetch<T>(
   path: string,
   conn?: GiteaConnection | null,
@@ -23,14 +65,9 @@ async function apiFetch<T>(
 ): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    ...buildAuthHeaders(conn),
     ...(init?.headers as Record<string, string> | undefined),
   };
-  if (conn?.url) {
-    headers['X-Gitea-Url'] = conn.url;
-  }
-  if (conn?.token) {
-    headers['X-Gitea-Token'] = conn.token;
-  }
 
   const res = await fetch(`/api${path}`, {
     ...init,
@@ -62,7 +99,12 @@ export const api = {
   getConfig: () => apiFetch<ServerConfig>('/config'),
 
   getMe: (conn: GiteaConnection) =>
-    apiFetch<{ user: GiteaUser; gitea_version: string }>('/me', conn),
+    apiFetch<{
+      user: GiteaUser;
+      provider?: ForgeProvider;
+      server_version?: string;
+      gitea_version: string;
+    }>('/me', conn),
 
   listRepos: (conn: GiteaConnection) =>
     apiFetch<{ repos: GiteaRepo[] }>('/repos', conn),

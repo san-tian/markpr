@@ -478,7 +478,7 @@ export const HtmlReader: React.FC<Props> = ({
               />
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                 <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                  先存入右侧暂存区，可统一复制或提交 Gitea
+                  先存入右侧暂存区，可统一复制或提交到 PR / Issue
                 </span>
                 <button
                   className="btn btn-sm btn-primary"

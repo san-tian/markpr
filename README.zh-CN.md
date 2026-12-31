@@ -2,9 +2,9 @@
 
 [English](README.md) | **简体中文**
 
-**面向「人类 + AI Agent 协作」的 Gitea / Forgejo 原生 Markdown 与 LaTeX 文档工作台。**
+**面向「人类 + AI Agent 协作」的 Gitea / Forgejo & GitHub 原生 Markdown 与 LaTeX 文档工作台。**
 
-MarkPR 为你自托管的 Gitea（或 Forgejo）仓库提供接近飞书 / Notion 的流畅阅读、源码保真编辑、渲染态 Diff 审阅与划词批注体验——同时坚持 **Gitea 即唯一真相源（零独立数据库）**。所有编辑原生落盘为 Gitea Commit / Pull Request，所有划词批注原生落盘为 Gitea PR Review 评论或追踪 Issue。
+MarkPR 为你自托管的 Gitea（或 Forgejo）以及 **GitHub（含 GitHub Enterprise Server）** 仓库提供接近飞书 / Notion 的流畅阅读、源码保真编辑、渲染态 Diff 审阅与划词批注体验——同时坚持 **Git 托管平台即唯一真相源（零独立数据库）**。所有编辑原生落盘为 Commit / Pull Request，所有划词批注原生落盘为 PR Review 评论或追踪 Issue。
 
 ![MarkPR 阅读预览与划词批注](docs/screenshots/reader-annotations.png)
 
@@ -100,13 +100,19 @@ cargo build --release
 | `MARKPR_DEFAULT_GITEA_URL` | — | 后端访问 Gitea 的默认/内网地址（如 `http://host.docker.internal:3000`） |
 | `MARKPR_PUBLIC_GITEA_URL` | — | 浏览器展示与「在 Gitea 中打开」使用的公网/局域网地址（后端会自动转换为内网地址请求） |
 | `MARKPR_ALLOW_CUSTOM_URL` | `true` | 是否允许用户在前端界面切换连接其他 Gitea 实例 |
-| `MARKPR_DEFAULT_TOKEN` | — | 可选默认 PAT（仅推荐在完全私有的内网/Tailscale 单人部署中启用，实现打开即免登录） |
+| `MARKPR_DEFAULT_TOKEN` | — | 可选 Gitea 默认 PAT（仅发送至 `MARKPR_DEFAULT_GITEA_URL`，绝不泄露给 GitHub 或其他自定义实例） |
+| `MARKPR_DEFAULT_GITHUB_TOKEN` | — | 可选 GitHub 默认 PAT（仅发送至 `github.com`，适合私有内网单人部署） |
 
 ## Agent CLI 用法
 
 ```bash
+# Gitea / Forgejo
 export GITEA_URL="http://127.0.0.1:3000"
 export GITEA_TOKEN="your-pat"
+
+# 或直接连接 GitHub（自动识别 URL，也可配合 GITHUB_TOKEN + --provider github）
+# export GITHUB_TOKEN="ghp_..."
+# markpr review list --provider github --repo owner/docs --pr 12
 
 # 拉取指定 PR 的全部未解决批注（直接输出适合喂给 Agent 的结构化 Prompt）
 markpr review list --repo owner/docs --pr 12
