@@ -15,6 +15,7 @@ import {
   Globe,
   Keyboard,
   ListTree,
+  Plus,
   RefreshCw,
   Search,
   X,
@@ -42,6 +43,7 @@ interface Props {
   selectedRepo: GiteaRepo | null;
   onSelectRepo: (repo: GiteaRepo) => void;
   onOpenRepoByName?: (fullName: string) => Promise<void>;
+  onOpenNewTabPicker?: () => void;
   branches: GiteaBranch[];
   currentBranch: string;
   onSelectBranch: (branch: string) => void;
@@ -148,6 +150,7 @@ export const Sidebar: React.FC<Props> = ({
   selectedRepo,
   onSelectRepo,
   onOpenRepoByName,
+  onOpenNewTabPicker,
   branches,
   currentBranch,
   onSelectBranch,
@@ -288,6 +291,15 @@ export const Sidebar: React.FC<Props> = ({
               </option>
             ))}
           </select>
+          {onOpenNewTabPicker && (
+            <button
+              className="btn btn-icon"
+              onClick={onOpenNewTabPicker}
+              title="在新标签页打开其他仓库（支持 Gitea / GitHub 同时打开）"
+            >
+              <Plus size={14} />
+            </button>
+          )}
           {onOpenRepoByName && (
             <button
               className={`btn btn-icon ${showOpenRepoInput ? 'btn-primary' : ''}`}

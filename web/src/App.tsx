@@ -32,6 +32,7 @@ import { LatexReader } from './components/LatexReader';
 import { MarkdownEditor } from './components/MarkdownEditor';
 import { MarkdownReader } from './components/MarkdownReader';
 import { NewFileModal } from './components/NewFileModal';
+import { RepoTabBar } from './components/RepoTabBar';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar, type SidebarTab } from './components/Sidebar';
 import { copyTextToClipboard } from './utils/clipboard';
@@ -62,6 +63,14 @@ import {
   type ShortcutMap,
   type TreeExpandLevel,
 } from './utils/shortcuts';
+import {
+  connectionKey,
+  createTabId,
+  loadSavedTabs,
+  saveTabs,
+  type TabSessionSnapshot,
+  type WorkspaceTab,
+} from './utils/tabs';
 import type {
   DiffResult,
   FileResponse,
@@ -113,7 +122,20 @@ export default function App() {
   const [provider, setProvider] = useState<ForgeProvider>(() => resolveProvider(conn));
   const [giteaVersion, setGiteaVersion] = useState<string>('');
   const [showConnectModal, setShowConnectModal] = useState(false);
+  const [connectModalOpts, setConnectModalOpts] = useState<{
+    defaultProvider?: ForgeProvider;
+    openInNewTab?: boolean;
+  }>({});
   const providerLabel = provider === 'github' ? 'GitHub' : 'Gitea';
+
+  // Multi-repository workspace tabs (supports multiple Gitea & GitHub repos simultaneously)
+  const initialSavedTabs = useMemo(() => loadSavedTabs(), []);
+  const [tabs, setTabs] = useState<WorkspaceTab[]>(initialSavedTabs.tabs);
+  const [activeTabId, setActiveTabId] = useState<string | null>(initialSavedTabs.activeTabId);
+  const [switchingTabId, setSwitchingTabId] = useState<string | null>(null);
+  const [tabPickerTriggerNonce, setTabPickerTriggerNonce] = useState(0);
+  const tabCacheRef = useRef<Map<string, TabSessionSnapshot>>(new Map());
+  const activeCookieConnKeyRef = useRef<string>('');
 
   // Navigation state
   const [showLeft, setShowLeft] = useState(true);
@@ -212,51 +234,6 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem(STORAGE_THEME_KEY, theme);
   }, [theme]);
-
-  // Bootstrap server config & auto-connect if saved credentials or server default token exist
-  useEffect(() => {
-    (async () => {
-      try {
-        const cfg = await api.getConfig();
-        setServerConfig(cfg);
-        const effectiveUrl = conn.url || cfg.default_gitea_url;
-        const effectiveProvider = conn.provider ?? detectProviderFromUrl(effectiveUrl);
-        const effectiveConn: GiteaConnection = {
-          url: effectiveUrl,
-          token: conn.token,
-          provider: effectiveProvider,
-        };
-        const isDefaultGitea =
-          effectiveProvider === 'gitea' &&
-          Boolean(cfg.default_gitea_url) &&
-          effectiveUrl.trim().replace(/\/+$/, '') ===
-            cfg.default_gitea_url.trim().replace(/\/+$/, '');
-        const isPublicGithub =
-          effectiveProvider === 'github' &&
-          /^https?:\/\/(www\.|api\.)?github\.com\/?$/i.test(effectiveUrl.trim());
-        const hasFallbackToken =
-          (isDefaultGitea && cfg.has_default_token) ||
-          (isPublicGithub && Boolean(cfg.has_default_github_token));
-        if (effectiveConn.url && (effectiveConn.token || hasFallbackToken)) {
-          try {
-            const res = await api.getMe(effectiveConn);
-            const resolvedProv = res.provider ?? effectiveProvider;
-            setConn({ ...effectiveConn, provider: resolvedProv });
-            setProvider(resolvedProv);
-            setUser(res.user);
-            setGiteaVersion(res.server_version || res.gitea_version);
-            return;
-          } catch {
-            // Fall through to connect modal
-          }
-        }
-        setShowConnectModal(true);
-      } catch {
-        setShowConnectModal(true);
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const expandAncestorsForPath = useCallback((path: string) => {
     const ancestors = getAncestorDirs(path);
@@ -405,13 +382,14 @@ export default function App() {
         );
         setActiveFilePath(path);
         setPullDiff(diffRes);
+        const fileUrlSeg = resolveProvider(activeConn) === 'github' ? 'blob' : 'src/branch';
         setFileData({
           file: {
             name: path.split('/').pop() || path,
             path,
             sha: diffRes.new_sha,
             size: diffRes.new_content.length,
-            html_url: `${repo.html_url}/src/branch/${encodeURIComponent(diffRes.head_branch)}/${path}`,
+            html_url: `${repo.html_url}/${fileUrlSeg}/${encodeURIComponent(diffRes.head_branch)}/${path}`,
             content: diffRes.new_content,
           },
           is_markdown: /\.(md|markdown|mdx|mkd)$/i.test(path),
@@ -463,27 +441,35 @@ export default function App() {
           setRoundBaseSha(targetBase);
           setPrSplitPreview(targetSplit);
           setSidebarTab('pulls');
-          const targetPath =
-            (target.path &&
-              detail.files.some((f) => f.filename === target.path) &&
-              target.path) ||
+          const fallbackPrPath =
             detail.files.find((f) => /\.(tex|latex|md|markdown|html|htm)$/i.test(f.filename))
               ?.filename ||
             detail.files.find((f) => !/\.(png|jpe?g|gif|webp|bmp|svg|pdf|zip)$/i.test(f.filename))
               ?.filename ||
             detail.files[0]?.filename;
+          const targetPath = target.path || fallbackPrPath;
           if (targetPath) {
-            const ok = await openPrFile(
+            let ok = await openPrFile(
               repo,
               detail,
               targetPath,
               targetBase || undefined,
               true,
               {
-                silent: !opts.fromUrl,
+                silent: !opts.fromUrl || Boolean(target.path && target.path !== fallbackPrPath),
                 connOverride: c,
               },
             );
+            if (!ok && target.path && fallbackPrPath && fallbackPrPath !== target.path && navSeqRef.current === opts.seq) {
+              ok = await openPrFile(
+                repo,
+                detail,
+                fallbackPrPath,
+                targetBase || undefined,
+                true,
+                { silent: !opts.fromUrl, connOverride: c },
+              );
+            }
             if (ok && navSeqRef.current === opts.seq) {
               const resolvedMode = target.mode ?? 'diff';
               setMode(resolvedMode);
@@ -549,17 +535,219 @@ export default function App() {
     [loadRepoData, openPrFile, openFile, loadAnnotations, notify],
   );
 
-  // Load repositories once authenticated and restore URL or last visited file/PR
+  const ensureSessionCookie = useCallback(async (targetConn: GiteaConnection) => {
+    const key = connectionKey(targetConn);
+    if (activeCookieConnKeyRef.current === key) return null;
+    const res = await api.getMe(targetConn);
+    activeCookieConnKeyRef.current = key;
+    return res;
+  }, []);
+
+  const clearWorkspaceContent = useCallback(() => {
+    setBranches([]);
+    setTree([]);
+    setTreeContextKey('');
+    setPulls([]);
+    setIssues([]);
+    setActivePrDetail(null);
+    setPullDiff(null);
+    setRoundBaseSha('');
+    setPrSplitPreview(false);
+    setActiveFilePath(null);
+    setFileData(null);
+    setEditorText('');
+    setDraftDiff(null);
+    setAnnotations([]);
+    setAgentPrompt('');
+    setMode('read');
+    setSidebarTab('files');
+  }, []);
+
+  const captureCurrentTabSnapshot = useCallback((): TabSessionSnapshot => {
+    const dirtyNow = !!fileData && editorText !== (fileData.file.content ?? '');
+    return {
+      repos,
+      selectedRepo,
+      branches,
+      currentBranch,
+      tree,
+      treeContextKey,
+      pulls,
+      issues,
+      activePrDetail,
+      pullDiff,
+      roundBaseSha,
+      prSplitPreview,
+      activeFilePath,
+      fileData,
+      editorText,
+      draftDiff,
+      annotations,
+      agentPrompt,
+      sidebarTab,
+      mode,
+      collapsedDirs,
+      activeTreeLevel,
+      isDirty: dirtyNow,
+    };
+  }, [
+    repos,
+    selectedRepo,
+    branches,
+    currentBranch,
+    tree,
+    treeContextKey,
+    pulls,
+    issues,
+    activePrDetail,
+    pullDiff,
+    roundBaseSha,
+    prSplitPreview,
+    activeFilePath,
+    fileData,
+    editorText,
+    draftDiff,
+    annotations,
+    agentPrompt,
+    sidebarTab,
+    mode,
+    collapsedDirs,
+    activeTreeLevel,
+  ]);
+
+  const applyTabSnapshot = useCallback(
+    (tab: WorkspaceTab, snap: TabSessionSnapshot) => {
+      initializedTreeKeyRef.current = snap.treeContextKey;
+      setConn(tab.conn);
+      setProvider(tab.provider);
+      setGiteaVersion(tab.serverVersion);
+      if (tab.userLogin) {
+        setUser((prev) =>
+          prev && prev.login === tab.userLogin
+            ? prev
+            : { id: 0, login: tab.userLogin, full_name: tab.userLogin, avatar_url: '' },
+        );
+      }
+      setRepos(snap.repos);
+      setSelectedRepo(snap.selectedRepo);
+      setBranches(snap.branches);
+      setCurrentBranch(snap.currentBranch);
+      setTree(snap.tree);
+      setTreeContextKey(snap.treeContextKey);
+      setPulls(snap.pulls);
+      setIssues(snap.issues);
+      setActivePrDetail(snap.activePrDetail);
+      setPullDiff(snap.pullDiff);
+      setRoundBaseSha(snap.roundBaseSha);
+      setPrSplitPreview(snap.prSplitPreview);
+      setActiveFilePath(snap.activeFilePath);
+      setFileData(snap.fileData);
+      setEditorText(snap.editorText);
+      setDraftDiff(snap.draftDiff);
+      setAnnotations(snap.annotations);
+      setAgentPrompt(snap.agentPrompt);
+      setSidebarTab(snap.sidebarTab);
+      setMode(snap.mode);
+      setCollapsedDirs(snap.collapsedDirs);
+      setActiveTreeLevel(snap.activeTreeLevel);
+    },
+    [],
+  );
+
+  const hydrateTabFromRemote = useCallback(
+    async (
+      tab: WorkspaceTab,
+      opts: { seq: number; urlOverride?: NavLocation | null; fromUrl?: boolean; knownRepo?: GiteaRepo },
+    ) => {
+      const targetConn = tab.conn;
+      setConn(targetConn);
+      setProvider(tab.provider);
+      setGiteaVersion(tab.serverVersion);
+
+      const meRes = await ensureSessionCookie(targetConn).catch(() => null);
+      if (navSeqRef.current !== opts.seq) return;
+      if (meRes) {
+        const resolvedProv = meRes.provider ?? tab.provider;
+        setProvider(resolvedProv);
+        setUser(meRes.user);
+        setGiteaVersion(meRes.server_version || meRes.gitea_version);
+      } else if (tab.userLogin) {
+        setUser((prev) =>
+          prev && prev.login === tab.userLogin
+            ? prev
+            : { id: 0, login: tab.userLogin, full_name: tab.userLogin, avatar_url: '' },
+        );
+      }
+
+      let list: GiteaRepo[] = [];
+      try {
+        const repoRes = await api.listRepos(targetConn);
+        list = repoRes.repos;
+      } catch {
+        list = opts.knownRepo ? [opts.knownRepo] : [];
+      }
+      if (navSeqRef.current !== opts.seq) return;
+
+      let pick =
+        opts.knownRepo ??
+        list.find((r) => r.full_name.toLowerCase() === tab.repoFullName.toLowerCase());
+
+      if (!pick && tab.repoFullName.includes('/')) {
+        const [owner, name] = tab.repoFullName.split('/');
+        try {
+          const direct = await api.getRepo(targetConn, owner, name);
+          if (navSeqRef.current !== opts.seq) return;
+          pick = direct.repo;
+        } catch {
+          notify(`无法访问仓库 ${tab.repoFullName}`, 'error');
+        }
+      }
+
+      if (pick && !list.some((r) => r.full_name.toLowerCase() === pick!.full_name.toLowerCase())) {
+        list = [pick, ...list];
+      }
+      setRepos(list);
+      if (!pick && list.length > 0) {
+        pick = list[0];
+      }
+      if (!pick) {
+        setSelectedRepo(null);
+        clearWorkspaceContent();
+        return;
+      }
+
+      setSelectedRepo(pick);
+      clearWorkspaceContent();
+      const targetLoc: NavLocation = opts.urlOverride
+        ? { ...opts.urlOverride, repo: pick.full_name }
+        : {
+            repo: pick.full_name,
+            ref: tab.prNumber ? undefined : tab.branch || pick.default_branch,
+            path: tab.path || undefined,
+            pr: tab.prNumber || undefined,
+            mode: tab.mode,
+            split: tab.split,
+            base: tab.roundBaseSha,
+          };
+      await restoreLocationInRepo(targetConn, pick, targetLoc, {
+        fromUrl: Boolean(opts.fromUrl),
+        seq: opts.seq,
+      });
+    },
+    [clearWorkspaceContent, ensureSessionCookie, notify, restoreLocationInRepo],
+  );
+
+  // Bootstrap once on mount: restore saved multi-repo tabs or auto-connect default instance
   useEffect(() => {
-    if (!user) return;
     let cancelled = false;
     const seq = ++navSeqRef.current;
+
     (async () => {
       try {
-        const { repos: fetchedList } = await api.listRepos(conn);
+        const cfg = await api.getConfig();
         if (cancelled || navSeqRef.current !== seq) return;
+        setServerConfig(cfg);
 
-        let list = fetchedList;
         const urlTarget =
           typeof window !== 'undefined'
             ? parseLocationFromUrl(
@@ -568,71 +756,478 @@ export default function App() {
                 window.location.hash,
               )
             : null;
-        const fallbackTarget = urlTarget ?? loadLastLocation();
-        const desiredRepoFull = fallbackTarget?.repo || localStorage.getItem(STORAGE_REPO_KEY);
 
-        let pick = desiredRepoFull
-          ? list.find((r) => r.full_name.toLowerCase() === desiredRepoFull.toLowerCase())
-          : undefined;
+        const savedState = loadSavedTabs();
+        if (savedState.tabs.length > 0) {
+          const urlMatchedTab = urlTarget
+            ? savedState.tabs.find(
+                (t) => t.repoFullName.toLowerCase() === urlTarget.repo.toLowerCase(),
+              )
+            : undefined;
+          const initialTab =
+            urlMatchedTab ??
+            savedState.tabs.find((t) => t.id === savedState.activeTabId) ??
+            savedState.tabs[0];
 
-        // If user navigated via direct URL to an accessible repo not in the first page of /user/repos, fetch it directly
-        if (!pick && urlTarget && urlTarget.repo.includes('/')) {
-          const [owner, name] = urlTarget.repo.split('/');
-          if (owner && name) {
-            try {
-              const direct = await api.getRepo(conn, owner, name);
-              if (cancelled || navSeqRef.current !== seq) return;
-              pick = direct.repo;
-              if (!list.some((r) => r.full_name.toLowerCase() === direct.repo.full_name.toLowerCase())) {
-                list = [direct.repo, ...list];
+          try {
+            const meRes = await api.getMe(initialTab.conn);
+            if (cancelled || navSeqRef.current !== seq) return;
+            activeCookieConnKeyRef.current = connectionKey(initialTab.conn);
+            const resolvedProv = meRes.provider ?? initialTab.provider;
+            const resolvedVer = meRes.server_version || meRes.gitea_version;
+
+            setConn({ ...initialTab.conn, provider: resolvedProv });
+            setProvider(resolvedProv);
+            setUser(meRes.user);
+            setGiteaVersion(resolvedVer);
+
+            if (urlTarget && !urlMatchedTab && urlTarget.repo.includes('/')) {
+              const [owner, name] = urlTarget.repo.split('/');
+              try {
+                const { repo } = await api.getRepo(initialTab.conn, owner, name);
+                if (cancelled || navSeqRef.current !== seq) return;
+                const extraTab: WorkspaceTab = {
+                  id: createTabId(),
+                  conn: { ...initialTab.conn, provider: resolvedProv },
+                  provider: resolvedProv,
+                  userLogin: meRes.user.login,
+                  serverVersion: resolvedVer,
+                  repoFullName: repo.full_name,
+                  repoPrivate: repo.private,
+                  branch: urlTarget.ref || repo.default_branch || 'main',
+                  path: urlTarget.path ?? null,
+                  prNumber: urlTarget.pr ?? null,
+                  mode: urlTarget.mode ?? (urlTarget.pr ? 'diff' : 'read'),
+                  split: urlTarget.split,
+                  roundBaseSha: urlTarget.base,
+                  sidebarTab: urlTarget.pr ? 'pulls' : 'files',
+                };
+                const nextTabs = [...savedState.tabs, extraTab];
+                setTabs(nextTabs);
+                setActiveTabId(extraTab.id);
+                saveTabs(nextTabs, extraTab.id);
+                setNavigating(true);
+                await hydrateTabFromRemote(extraTab, {
+                  seq,
+                  urlOverride: urlTarget,
+                  fromUrl: true,
+                  knownRepo: repo,
+                });
+                if (!cancelled && navSeqRef.current === seq) {
+                  setNavigating(false);
+                  setHydrated(true);
+                }
+                return;
+              } catch {
+                // Fall through to opening initialTab if URL repo isn't accessible on this connection
               }
-            } catch {
-              notify(`无法访问 URL 指定的仓库 ${urlTarget.repo}`, 'error');
             }
+
+            const updatedInitial: WorkspaceTab = {
+              ...initialTab,
+              provider: resolvedProv,
+              userLogin: meRes.user.login,
+              serverVersion: resolvedVer,
+            };
+            const syncedTabs = savedState.tabs.map((t) =>
+              t.id === updatedInitial.id ? updatedInitial : t,
+            );
+            setTabs(syncedTabs);
+            setActiveTabId(updatedInitial.id);
+            saveTabs(syncedTabs, updatedInitial.id);
+            setNavigating(true);
+            await hydrateTabFromRemote(updatedInitial, {
+              seq,
+              urlOverride: urlMatchedTab ? urlTarget : null,
+              fromUrl: Boolean(urlMatchedTab),
+            });
+            if (!cancelled && navSeqRef.current === seq) {
+              setNavigating(false);
+              setHydrated(true);
+            }
+            return;
+          } catch {
+            // Fall through to default auto-connect or connect modal if saved tab token expired
           }
         }
 
-        setRepos(list);
-        if (!pick && list.length > 0) {
-          pick = list[0];
-        }
+        const effectiveUrl = conn.url || cfg.default_gitea_url;
+        const effectiveProvider = conn.provider ?? detectProviderFromUrl(effectiveUrl);
+        const effectiveConn: GiteaConnection = {
+          url: effectiveUrl,
+          token: conn.token,
+          provider: effectiveProvider,
+        };
+        const isDefaultGitea =
+          effectiveProvider === 'gitea' &&
+          Boolean(cfg.default_gitea_url) &&
+          effectiveUrl.trim().replace(/\/+$/, '') ===
+            cfg.default_gitea_url.trim().replace(/\/+$/, '');
+        const isPublicGithub =
+          effectiveProvider === 'github' &&
+          /^https?:\/\/(www\.|api\.)?github\.com\/?$/i.test(effectiveUrl.trim());
+        const hasFallbackToken =
+          (isDefaultGitea && cfg.has_default_token) ||
+          (isPublicGithub && Boolean(cfg.has_default_github_token));
 
-        if (pick) {
-          setSelectedRepo(pick);
+        if (effectiveConn.url && (effectiveConn.token || hasFallbackToken)) {
+          try {
+            const res = await api.getMe(effectiveConn);
+            if (cancelled || navSeqRef.current !== seq) return;
+            activeCookieConnKeyRef.current = connectionKey(effectiveConn);
+            const resolvedProv = res.provider ?? effectiveProvider;
+            const resolvedVer = res.server_version || res.gitea_version;
+            const finalConn: GiteaConnection = { ...effectiveConn, provider: resolvedProv };
 
-          let targetForRepo: NavLocation | null = null;
-          let fromUrl = false;
-          if (urlTarget && urlTarget.repo.toLowerCase() === pick.full_name.toLowerCase()) {
-            targetForRepo = { ...urlTarget, repo: pick.full_name };
-            fromUrl = true;
-          } else if (
-            fallbackTarget &&
-            fallbackTarget.repo.toLowerCase() === pick.full_name.toLowerCase()
-          ) {
-            targetForRepo = { ...fallbackTarget, repo: pick.full_name };
-          } else {
-            const perRepo = loadRepoLastLocation(pick.full_name);
-            if (perRepo) {
-              targetForRepo = { repo: pick.full_name, ...perRepo };
+            setConn(finalConn);
+            setProvider(resolvedProv);
+            setUser(res.user);
+            setGiteaVersion(resolvedVer);
+
+            const { repos: fetchedList } = await api.listRepos(finalConn);
+            if (cancelled || navSeqRef.current !== seq) return;
+            let list = fetchedList;
+            const fallbackTarget = urlTarget ?? loadLastLocation();
+            const desiredRepoFull = fallbackTarget?.repo || localStorage.getItem(STORAGE_REPO_KEY);
+
+            let pick = desiredRepoFull
+              ? list.find((r) => r.full_name.toLowerCase() === desiredRepoFull.toLowerCase())
+              : undefined;
+
+            if (!pick && urlTarget && urlTarget.repo.includes('/')) {
+              const [owner, name] = urlTarget.repo.split('/');
+              if (owner && name) {
+                try {
+                  const direct = await api.getRepo(finalConn, owner, name);
+                  if (cancelled || navSeqRef.current !== seq) return;
+                  pick = direct.repo;
+                  if (
+                    !list.some(
+                      (r) => r.full_name.toLowerCase() === direct.repo.full_name.toLowerCase(),
+                    )
+                  ) {
+                    list = [direct.repo, ...list];
+                  }
+                } catch {
+                  notify(`无法访问 URL 指定的仓库 ${urlTarget.repo}`, 'error');
+                }
+              }
             }
-          }
 
-          await restoreLocationInRepo(conn, pick, targetForRepo, { fromUrl, seq });
+            setRepos(list);
+            if (!pick && list.length > 0) {
+              pick = list[0];
+            }
+
+            if (pick) {
+              let targetForRepo: NavLocation | null = null;
+              let fromUrl = false;
+              if (urlTarget && urlTarget.repo.toLowerCase() === pick.full_name.toLowerCase()) {
+                targetForRepo = { ...urlTarget, repo: pick.full_name };
+                fromUrl = true;
+              } else if (
+                fallbackTarget &&
+                fallbackTarget.repo.toLowerCase() === pick.full_name.toLowerCase()
+              ) {
+                targetForRepo = { ...fallbackTarget, repo: pick.full_name };
+              } else {
+                const perRepo = loadRepoLastLocation(pick.full_name);
+                if (perRepo) {
+                  targetForRepo = { repo: pick.full_name, ...perRepo };
+                }
+              }
+
+              const firstTab: WorkspaceTab = {
+                id: createTabId(),
+                conn: finalConn,
+                provider: resolvedProv,
+                userLogin: res.user.login,
+                serverVersion: resolvedVer,
+                repoFullName: pick.full_name,
+                repoPrivate: pick.private,
+                branch: targetForRepo?.ref || pick.default_branch || 'main',
+                path: targetForRepo?.path ?? null,
+                prNumber: targetForRepo?.pr ?? null,
+                mode: targetForRepo?.mode ?? (targetForRepo?.pr ? 'diff' : 'read'),
+                split: targetForRepo?.split,
+                roundBaseSha: targetForRepo?.base,
+                sidebarTab: targetForRepo?.pr ? 'pulls' : 'files',
+              };
+              setTabs([firstTab]);
+              setActiveTabId(firstTab.id);
+              saveTabs([firstTab], firstTab.id);
+              setSelectedRepo(pick);
+              setNavigating(true);
+              await restoreLocationInRepo(finalConn, pick, targetForRepo, { fromUrl, seq });
+            }
+            if (!cancelled && navSeqRef.current === seq) {
+              setNavigating(false);
+              setHydrated(true);
+            }
+            return;
+          } catch {
+            // Fall through to connect modal
+          }
         }
-      } catch (err) {
-        if (!cancelled) {
-          notify(err instanceof Error ? err.message : '获取仓库列表失败');
-        }
-      } finally {
-        if (!cancelled && navSeqRef.current === seq) {
-          setHydrated(true);
-        }
+        setHydrated(true);
+        setShowConnectModal(true);
+      } catch {
+        setHydrated(true);
+        setShowConnectModal(true);
       }
     })();
+
     return () => {
       cancelled = true;
     };
-  }, [user, conn, restoreLocationInRepo, notify]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Keep active tab metadata & localStorage persisted whenever active location changes
+  useEffect(() => {
+    if (!hydrated || navigating || !activeTabId || !selectedRepo) return;
+    setTabs((prev) => {
+      const idx = prev.findIndex((t) => t.id === activeTabId);
+      if (idx < 0) return prev;
+      const cur = prev[idx];
+      const nextBranch = activePrDetail ? cur.branch : currentBranch || cur.branch;
+      const nextPath = activeFilePath ?? null;
+      const nextPr = activePrDetail ? activePrDetail.pr.number : null;
+      const nextSplit = activePrDetail && mode === 'diff' && prSplitPreview ? true : undefined;
+      const nextBase = activePrDetail && roundBaseSha ? roundBaseSha : undefined;
+
+      if (
+        cur.repoFullName === selectedRepo.full_name &&
+        cur.repoPrivate === selectedRepo.private &&
+        cur.branch === nextBranch &&
+        cur.path === nextPath &&
+        cur.prNumber === nextPr &&
+        cur.mode === mode &&
+        cur.split === nextSplit &&
+        cur.roundBaseSha === nextBase &&
+        cur.sidebarTab === sidebarTab &&
+        cur.provider === provider
+      ) {
+        return prev;
+      }
+
+      const nextTabs = [...prev];
+      nextTabs[idx] = {
+        ...cur,
+        conn,
+        provider,
+        userLogin: user?.login || cur.userLogin,
+        serverVersion: giteaVersion || cur.serverVersion,
+        repoFullName: selectedRepo.full_name,
+        repoPrivate: selectedRepo.private,
+        branch: nextBranch,
+        path: nextPath,
+        prNumber: nextPr,
+        mode,
+        split: nextSplit,
+        roundBaseSha: nextBase,
+        sidebarTab,
+      };
+      saveTabs(nextTabs, activeTabId);
+      return nextTabs;
+    });
+  }, [
+    hydrated,
+    navigating,
+    activeTabId,
+    selectedRepo,
+    currentBranch,
+    activeFilePath,
+    activePrDetail,
+    mode,
+    prSplitPreview,
+    roundBaseSha,
+    sidebarTab,
+    conn,
+    provider,
+    user,
+    giteaVersion,
+  ]);
+
+  const handleSelectTab = useCallback(
+    async (tabId: string) => {
+      if (tabId === activeTabId) return;
+      const targetTab = tabs.find((t) => t.id === tabId);
+      if (!targetTab) return;
+
+      if (activeTabId) {
+        tabCacheRef.current.set(activeTabId, captureCurrentTabSnapshot());
+      }
+
+      const seq = ++navSeqRef.current;
+      setNavigating(true);
+      setSwitchingTabId(tabId);
+      setActiveTabId(tabId);
+      saveTabs(tabs, tabId);
+      lastSyncedNavKeyRef.current = '';
+
+      try {
+        const cached = tabCacheRef.current.get(tabId);
+        if (cached) {
+          // Ensure /api cookies match target tab's platform before images/assets render
+          if (connectionKey(targetTab.conn) !== activeCookieConnKeyRef.current) {
+            const meRes = await ensureSessionCookie(targetTab.conn).catch(() => null);
+            if (navSeqRef.current !== seq) return;
+            if (meRes) {
+              setUser(meRes.user);
+            }
+          }
+          applyTabSnapshot(targetTab, cached);
+        } else {
+          await hydrateTabFromRemote(targetTab, { seq });
+        }
+      } finally {
+        if (navSeqRef.current === seq) {
+          setSwitchingTabId(null);
+          setNavigating(false);
+        }
+      }
+    },
+    [
+      activeTabId,
+      tabs,
+      captureCurrentTabSnapshot,
+      ensureSessionCookie,
+      applyTabSnapshot,
+      hydrateTabFromRemote,
+    ],
+  );
+
+  const handleOpenRepoInNewTab = useCallback(
+    async (opts: {
+      conn: GiteaConnection;
+      provider: ForgeProvider;
+      userLogin: string;
+      serverVersion: string;
+      repo: GiteaRepo;
+      initialLoc?: NavLocation | null;
+    }) => {
+      if (activeTabId) {
+        tabCacheRef.current.set(activeTabId, captureCurrentTabSnapshot());
+      }
+
+      const perRepo = opts.initialLoc ?? loadRepoLastLocation(opts.repo.full_name);
+      const newTab: WorkspaceTab = {
+        id: createTabId(),
+        conn: { ...opts.conn, provider: opts.provider },
+        provider: opts.provider,
+        userLogin: opts.userLogin,
+        serverVersion: opts.serverVersion,
+        repoFullName: opts.repo.full_name,
+        repoPrivate: opts.repo.private,
+        branch: perRepo?.ref || opts.repo.default_branch || 'main',
+        path: perRepo?.path ?? null,
+        prNumber: perRepo?.pr ?? null,
+        mode: perRepo?.mode ?? (perRepo?.pr ? 'diff' : 'read'),
+        split: perRepo?.split,
+        roundBaseSha: perRepo?.base,
+        sidebarTab: perRepo?.pr ? 'pulls' : 'files',
+      };
+
+      const nextTabs = [...tabs, newTab];
+      setTabs(nextTabs);
+      setActiveTabId(newTab.id);
+      saveTabs(nextTabs, newTab.id);
+      lastSyncedNavKeyRef.current = '';
+
+      const seq = ++navSeqRef.current;
+      setNavigating(true);
+      setSwitchingTabId(newTab.id);
+      try {
+        await hydrateTabFromRemote(newTab, { seq, knownRepo: opts.repo });
+      } finally {
+        if (navSeqRef.current === seq) {
+          setSwitchingTabId(null);
+          setNavigating(false);
+        }
+      }
+    },
+    [activeTabId, tabs, captureCurrentTabSnapshot, hydrateTabFromRemote],
+  );
+
+  const handleCloseTab = useCallback(
+    async (tabId: string) => {
+      const idx = tabs.findIndex((t) => t.id === tabId);
+      if (idx < 0) return;
+      tabCacheRef.current.delete(tabId);
+      const remaining = tabs.filter((t) => t.id !== tabId);
+
+      if (tabId !== activeTabId) {
+        setTabs(remaining);
+        saveTabs(remaining, activeTabId);
+        return;
+      }
+
+      if (remaining.length === 0) {
+        setTabs([]);
+        setActiveTabId(null);
+        saveTabs([], null);
+        setSelectedRepo(null);
+        clearWorkspaceContent();
+        if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+          window.history.replaceState(null, '', '/');
+        }
+        return;
+      }
+
+      const nextActive = remaining[Math.max(0, idx - 1)];
+      setTabs(remaining);
+      setActiveTabId(nextActive.id);
+      saveTabs(remaining, nextActive.id);
+      lastSyncedNavKeyRef.current = '';
+
+      const seq = ++navSeqRef.current;
+      setNavigating(true);
+      setSwitchingTabId(nextActive.id);
+      try {
+        const cached = tabCacheRef.current.get(nextActive.id);
+        if (cached) {
+          if (connectionKey(nextActive.conn) !== activeCookieConnKeyRef.current) {
+            const meRes = await ensureSessionCookie(nextActive.conn).catch(() => null);
+            if (navSeqRef.current !== seq) return;
+            if (meRes) setUser(meRes.user);
+          }
+          applyTabSnapshot(nextActive, cached);
+        } else {
+          await hydrateTabFromRemote(nextActive, { seq });
+        }
+      } finally {
+        if (navSeqRef.current === seq) {
+          setSwitchingTabId(null);
+          setNavigating(false);
+        }
+      }
+    },
+    [
+      tabs,
+      activeTabId,
+      clearWorkspaceContent,
+      ensureSessionCookie,
+      applyTabSnapshot,
+      hydrateTabFromRemote,
+    ],
+  );
+
+  const handleReorderTabs = useCallback(
+    (fromId: string, toId: string) => {
+      setTabs((prev) => {
+        const fromIdx = prev.findIndex((t) => t.id === fromId);
+        const toIdx = prev.findIndex((t) => t.id === toId);
+        if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return prev;
+        const next = [...prev];
+        const [moved] = next.splice(fromIdx, 1);
+        next.splice(toIdx, 0, moved);
+        saveTabs(next, activeTabId);
+        return next;
+      });
+    },
+    [activeTabId],
+  );
 
   // Keep browser URL (clean canonical path), document title, and localStorage synchronized
   useEffect(() => {
@@ -805,6 +1400,17 @@ export default function App() {
   ]);
 
   const handleSelectRepo = async (repo: GiteaRepo) => {
+    // If all tabs were closed, create a new tab automatically for the selected repo
+    if (!activeTabId) {
+      await handleOpenRepoInNewTab({
+        conn,
+        provider,
+        userLogin: user?.login || '',
+        serverVersion: giteaVersion,
+        repo,
+      });
+      return;
+    }
     const saved = loadRepoLastLocation(repo.full_name);
     const seq = ++navSeqRef.current;
     setNavigating(true);
@@ -1206,6 +1812,15 @@ export default function App() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target)) return;
+      // Alt+1..9 switches directly between open repository tabs
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key >= '1' && e.key <= '9') {
+        const targetTab = tabs[Number(e.key) - 1];
+        if (targetTab) {
+          e.preventDefault();
+          void handleSelectTab(targetTab.id);
+        }
+        return;
+      }
       const action = matchShortcutAction(e, shortcuts);
       if (!action) return;
 
@@ -1281,6 +1896,8 @@ export default function App() {
     stepTreeLevel,
     handleRevealActiveFile,
     handleFocusSearch,
+    tabs,
+    handleSelectTab,
   ]);
 
   const activeRef = activePrDetail ? activePrDetail.pr.head.ref : currentBranch;
@@ -1289,6 +1906,15 @@ export default function App() {
   const previewGitRef = activePrDetail ? activePrDetail.pr.head.sha : currentBranch;
   const originalContent = fileData?.file.content ?? '';
   const isDirty = !!fileData && editorText !== originalContent;
+
+  const dirtyTabIds = useMemo(() => {
+    const set = new Set<string>();
+    tabCacheRef.current.forEach((snap, id) => {
+      if (id !== activeTabId && snap.isDirty) set.add(id);
+    });
+    if (activeTabId && isDirty) set.add(activeTabId);
+    return set;
+  }, [activeTabId, isDirty, tabs]);
 
   const handleEditorChange = (next: string) => {
     setEditorText(next);
@@ -1626,6 +2252,32 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      {/* Multi-Repository Workspace Tab Bar */}
+      {user && (
+        <RepoTabBar
+          tabs={tabs}
+          activeTabId={activeTabId}
+          dirtyTabIds={dirtyTabIds}
+          switchingTabId={switchingTabId}
+          currentConn={conn}
+          currentProvider={provider}
+          currentRepos={repos}
+          serverConfig={serverConfig}
+          pickerTriggerNonce={tabPickerTriggerNonce}
+          onSelectTab={(id) => void handleSelectTab(id)}
+          onCloseTab={(id) => void handleCloseTab(id)}
+          onReorderTabs={handleReorderTabs}
+          onOpenRepoInNewTab={handleOpenRepoInNewTab}
+          onRequestNewConnection={(targetProv) => {
+            setConnectModalOpts({
+              defaultProvider: targetProv,
+              openInNewTab: tabs.length > 0,
+            });
+            setShowConnectModal(true);
+          }}
+        />
+      )}
+
       {/* Top Bar */}
       <header className="topbar">
         <div className="topbar-left">
@@ -1718,7 +2370,10 @@ export default function App() {
           )}
           <button
             className="btn btn-sm"
-            onClick={() => setShowConnectModal(true)}
+            onClick={() => {
+              setConnectModalOpts({});
+              setShowConnectModal(true);
+            }}
             title={user ? `已连接 ${conn.url} (${providerLabel} ${giteaVersion})` : '连接托管平台'}
           >
             <Link2 size={13} /> {user ? `${providerLabel} · @${user.login}` : '连接平台'}
@@ -1755,6 +2410,7 @@ export default function App() {
             selectedRepo={selectedRepo}
             onSelectRepo={(r) => void handleSelectRepo(r)}
             onOpenRepoByName={handleOpenRepoByName}
+            onOpenNewTabPicker={() => setTabPickerTriggerNonce((n) => n + 1)}
             branches={branches}
             currentBranch={currentBranch}
             onSelectBranch={(b) => void handleSelectBranch(b)}
@@ -1970,11 +2626,18 @@ export default function App() {
               <p>
                 从左侧选择一篇 Markdown、LaTeX（.tex）或 HTML（.html）文档开始阅读、划词批注、查看实时排版或编辑；或者切换到 PR 标签页审阅 Agent 与协作者提交的改动。所有编辑与批注都原生落盘到你的 {providerLabel} 仓库。
               </p>
-              {selectedRepo && (
+              {selectedRepo ? (
                 <button className="btn btn-primary" onClick={() => setShowNewFileModal(true)}>
                   新建第一篇 Markdown / LaTeX / HTML 文档
                 </button>
-              )}
+              ) : user ? (
+                <button
+                  className="btn btn-primary"
+                  onClick={() => setTabPickerTriggerNonce((n) => n + 1)}
+                >
+                  打开一个 Gitea / GitHub 仓库标签页
+                </button>
+              ) : null}
             </div>
             )
           ) : mode === 'read' && fileData ? (
@@ -2342,43 +3005,113 @@ export default function App() {
       {showConnectModal && (
         <ConnectModal
           initial={conn}
+          initialProviderOverride={connectModalOpts.defaultProvider}
+          hasExistingTabs={tabs.length > 0}
+          defaultOpenInNewTab={Boolean(connectModalOpts.openInNewTab)}
           serverConfig={serverConfig}
           canClose={!!user}
-          onClose={() => setShowConnectModal(false)}
-          onConnected={(nextConn, nextUser, ver, nextProvider) => {
-            const changedTarget =
-              nextProvider !== provider ||
-              nextConn.url.trim().replace(/\/+$/, '') !== conn.url.trim().replace(/\/+$/, '');
-            if (changedTarget) {
-              setRepos([]);
-              setSelectedRepo(null);
-              setBranches([]);
-              setTree([]);
-              setTreeContextKey('');
-              setPulls([]);
-              setIssues([]);
-              setActivePrDetail(null);
-              setPullDiff(null);
-              setPrSplitPreview(false);
-              setActiveFilePath(null);
-              setFileData(null);
-              setDraftDiff(null);
-              setAnnotations([]);
-              setStagedAnnotations([]);
-              setMode('read');
-              lastSyncedNavKeyRef.current = '';
-              if (typeof window !== 'undefined' && window.location.pathname !== '/') {
-                window.history.replaceState(null, '', '/');
-              }
-            }
-            setConn(nextConn);
-            localStorage.setItem(STORAGE_CONN_KEY, JSON.stringify(nextConn));
-            setUser(nextUser);
-            setProvider(nextProvider);
-            setGiteaVersion(ver);
+          onClose={() => {
             setShowConnectModal(false);
+            setConnectModalOpts({});
+          }}
+          onConnected={(nextConn, nextUser, ver, nextProvider, openInNewTab) => {
+            setShowConnectModal(false);
+            setConnectModalOpts({});
+            activeCookieConnKeyRef.current = connectionKey(nextConn);
+            localStorage.setItem(STORAGE_CONN_KEY, JSON.stringify(nextConn));
             const label = nextProvider === 'github' ? 'GitHub' : 'Gitea';
             notify(`已连接到 ${label} (${ver}) · @${nextUser.login}`, 'success');
+
+            void (async () => {
+              try {
+                const { repos: list } = await api.listRepos(nextConn);
+                const firstRepo = list[0];
+
+                if (openInNewTab || tabs.length === 0) {
+                  if (firstRepo) {
+                    await handleOpenRepoInNewTab({
+                      conn: nextConn,
+                      provider: nextProvider,
+                      userLogin: nextUser.login,
+                      serverVersion: ver,
+                      repo: firstRepo,
+                    });
+                    setRepos(list);
+                  } else {
+                    setConn(nextConn);
+                    setProvider(nextProvider);
+                    setUser(nextUser);
+                    setGiteaVersion(ver);
+                    setRepos([]);
+                    setSelectedRepo(null);
+                    clearWorkspaceContent();
+                  }
+                  return;
+                }
+
+                // Replace active tab's connection & reload
+                const seq = ++navSeqRef.current;
+                setNavigating(true);
+                setConn(nextConn);
+                setProvider(nextProvider);
+                setUser(nextUser);
+                setGiteaVersion(ver);
+                setRepos(list);
+                lastSyncedNavKeyRef.current = '';
+
+                const curTab = tabs.find((t) => t.id === activeTabId);
+                const pick =
+                  (curTab &&
+                    list.find(
+                      (r) => r.full_name.toLowerCase() === curTab.repoFullName.toLowerCase(),
+                    )) ||
+                  firstRepo;
+
+                if (pick && curTab) {
+                  tabCacheRef.current.delete(curTab.id);
+                  const updatedTab: WorkspaceTab = {
+                    ...curTab,
+                    conn: nextConn,
+                    provider: nextProvider,
+                    userLogin: nextUser.login,
+                    serverVersion: ver,
+                    repoFullName: pick.full_name,
+                    repoPrivate: pick.private,
+                    branch: pick.default_branch || 'main',
+                    path: null,
+                    prNumber: null,
+                    mode: 'read',
+                    split: undefined,
+                    roundBaseSha: undefined,
+                    sidebarTab: 'files',
+                  };
+                  const nextTabs = tabs.map((t) => (t.id === curTab.id ? updatedTab : t));
+                  setTabs(nextTabs);
+                  saveTabs(nextTabs, curTab.id);
+                  setSelectedRepo(pick);
+                  clearWorkspaceContent();
+                  if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+                    window.history.replaceState(null, '', '/');
+                  }
+                  const perRepo = loadRepoLastLocation(pick.full_name);
+                  await restoreLocationInRepo(
+                    nextConn,
+                    pick,
+                    perRepo ? { repo: pick.full_name, ...perRepo } : null,
+                    { fromUrl: false, seq },
+                  );
+                } else {
+                  setSelectedRepo(null);
+                  clearWorkspaceContent();
+                }
+                if (navSeqRef.current === seq) {
+                  setNavigating(false);
+                }
+              } catch (err) {
+                notify(err instanceof Error ? err.message : '获取仓库列表失败', 'error');
+                setNavigating(false);
+              }
+            })();
           }}
         />
       )}

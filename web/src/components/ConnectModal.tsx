@@ -2,9 +2,13 @@ import React, { useState } from 'react';
 import { GitBranch, KeyRound, Link2, Loader2, X } from 'lucide-react';
 import { api, resolveProvider } from '../api';
 import type { ForgeProvider, GiteaConnection, GiteaUser, ServerConfig } from '../types';
+import { loadSavedProfile, saveProfile } from '../utils/tabs';
 
 interface Props {
   initial: GiteaConnection;
+  initialProviderOverride?: ForgeProvider;
+  hasExistingTabs?: boolean;
+  defaultOpenInNewTab?: boolean;
   serverConfig: ServerConfig | null;
   canClose: boolean;
   onClose: () => void;
@@ -13,57 +17,45 @@ interface Props {
     user: GiteaUser,
     serverVersion: string,
     provider: ForgeProvider,
+    openInNewTab: boolean,
   ) => void;
-}
-
-const PROFILE_KEY_PREFIX = 'markpr:connection:profile:';
-
-function loadSavedProfile(provider: ForgeProvider): { url?: string; token?: string } {
-  try {
-    const raw = localStorage.getItem(`${PROFILE_KEY_PREFIX}${provider}:v1`);
-    if (raw) return JSON.parse(raw) as { url?: string; token?: string };
-  } catch {
-    // ignore
-  }
-  return {};
-}
-
-function saveProfile(provider: ForgeProvider, url: string, token: string): void {
-  try {
-    localStorage.setItem(`${PROFILE_KEY_PREFIX}${provider}:v1`, JSON.stringify({ url, token }));
-  } catch {
-    // ignore
-  }
 }
 
 export const ConnectModal: React.FC<Props> = ({
   initial,
+  initialProviderOverride,
+  hasExistingTabs = false,
+  defaultOpenInNewTab = false,
   serverConfig,
   canClose,
   onClose,
   onConnected,
 }) => {
-  const initialProvider = resolveProvider(initial);
+  const currentInitialProvider = resolveProvider(initial);
+  const initialProvider = initialProviderOverride ?? currentInitialProvider;
   const defaultGiteaUrl = serverConfig?.default_gitea_url || 'http://127.0.0.1:3000';
   const savedGitea = loadSavedProfile('gitea');
   const savedGithub = loadSavedProfile('github');
 
   const [provider, setProvider] = useState<ForgeProvider>(initialProvider);
+  const [openInNewTab, setOpenInNewTab] = useState<boolean>(
+    hasExistingTabs && (defaultOpenInNewTab || initialProvider !== currentInitialProvider),
+  );
   const [giteaUrl, setGiteaUrl] = useState(
-    initialProvider === 'gitea' && initial.url
+    currentInitialProvider === 'gitea' && initial.url
       ? initial.url
       : savedGitea.url || defaultGiteaUrl,
   );
   const [giteaToken, setGiteaToken] = useState(
-    initialProvider === 'gitea' ? initial.token || '' : savedGitea.token || '',
+    currentInitialProvider === 'gitea' ? initial.token || '' : savedGitea.token || '',
   );
   const [githubUrl, setGithubUrl] = useState(
-    initialProvider === 'github' && initial.url
+    currentInitialProvider === 'github' && initial.url
       ? initial.url
       : savedGithub.url || 'https://github.com',
   );
   const [githubToken, setGithubToken] = useState(
-    initialProvider === 'github' ? initial.token || '' : savedGithub.token || '',
+    currentInitialProvider === 'github' ? initial.token || '' : savedGithub.token || '',
   );
 
   const [loading, setLoading] = useState(false);
@@ -108,6 +100,7 @@ export const ConnectModal: React.FC<Props> = ({
         res.user,
         res.server_version || res.gitea_version,
         resolvedProvider,
+        hasExistingTabs && openInNewTab,
       );
     } catch (err) {
       setError(
@@ -144,6 +137,9 @@ export const ConnectModal: React.FC<Props> = ({
                   style={{ flex: 1 }}
                   onClick={() => {
                     setProvider('gitea');
+                    if (hasExistingTabs && currentInitialProvider !== 'gitea') {
+                      setOpenInNewTab(true);
+                    }
                     setError(null);
                   }}
                 >
@@ -155,6 +151,9 @@ export const ConnectModal: React.FC<Props> = ({
                   style={{ flex: 1 }}
                   onClick={() => {
                     setProvider('github');
+                    if (hasExistingTabs && currentInitialProvider !== 'github') {
+                      setOpenInNewTab(true);
+                    }
                     setError(null);
                   }}
                 >
@@ -218,6 +217,26 @@ export const ConnectModal: React.FC<Props> = ({
             </div>
           </div>
 
+          {hasExistingTabs && (
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 12.5,
+                color: 'var(--text-secondary)',
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={openInNewTab}
+                onChange={(e) => setOpenInNewTab(e.target.checked)}
+              />
+              在新标签页中打开（保留当前已打开的仓库标签页）
+            </label>
+          )}
+
           {error && (
             <div
               style={{
@@ -242,7 +261,9 @@ export const ConnectModal: React.FC<Props> = ({
             {loading && <Loader2 size={14} className="spin" />}
             {loading
               ? '验证连接中...'
-              : `连接 ${isGitHub ? 'GitHub' : 'Gitea'} 并进入工作台`}
+              : hasExistingTabs && openInNewTab
+                ? `在新标签页连接 ${isGitHub ? 'GitHub' : 'Gitea'}`
+                : `连接 ${isGitHub ? 'GitHub' : 'Gitea'} 并进入工作台`}
           </button>
         </div>
       </form>
