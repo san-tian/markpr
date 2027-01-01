@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flate2::read::ZlibDecoder;
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::config::AppConfig;
 use crate::error::{AppError, Result};
@@ -19,6 +20,7 @@ const MAX_PROJECT_FILES: usize = 200;
 const MAX_SINGLE_FILE_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_CACHED_PDFS: usize = 48;
 const COMPILE_TIMEOUT_SECS: u64 = 60;
+const MAX_ASSET_FETCH_CONCURRENCY: usize = 12;
 
 static COMPILE_SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
 
@@ -792,7 +794,11 @@ pub async fn compile_repo_latex(
     }
     let _cleanup = CleanupGuard(run_dir.clone());
 
-    // Materialize project files (leveraging SHA-addressed blob cache for figures & unchanged files)
+    // Materialize project files (fetching missing blobs concurrently with bounded fan-out)
+    let mut to_link: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut missing_sha_blobs: HashMap<String, (String, PathBuf)> = HashMap::new();
+    let mut direct_downloads: Vec<(String, PathBuf)> = Vec::new();
+
     for entry in &project_files {
         let Some(rel) = sanitize_rel_path(&entry.path) else {
             continue;
@@ -819,24 +825,72 @@ pub async fn compile_repo_latex(
         if valid_sha {
             let blob_path = blobs_dir.join(&entry.sha);
             if !blob_path.is_file() {
-                let (bytes, _) = client
-                    .get_raw_bytes(owner, repo, &entry.path, Some(git_ref))
+                missing_sha_blobs
+                    .entry(entry.sha.clone())
+                    .or_insert_with(|| (entry.path.clone(), blob_path.clone()));
+            }
+            to_link.push((blob_path, dest));
+        } else {
+            direct_downloads.push((entry.path.clone(), dest));
+        }
+    }
+
+    if !missing_sha_blobs.is_empty() || !direct_downloads.is_empty() {
+        let fetch_sem = Arc::new(Semaphore::new(MAX_ASSET_FETCH_CONCURRENCY));
+        let mut join_set: JoinSet<Result<()>> = JoinSet::new();
+
+        for (sha, (asset_path, blob_path)) in missing_sha_blobs {
+            let sem = fetch_sem.clone();
+            let cli = client.clone();
+            let own = owner.to_string();
+            let rep = repo.to_string();
+            let gref = git_ref.to_string();
+            let bdir = blobs_dir.clone();
+            join_set.spawn(async move {
+                let _permit = sem
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| AppError::Internal("Asset fetch semaphore closed".into()))?;
+                let (bytes, _) = cli
+                    .get_raw_bytes(&own, &rep, &asset_path, Some(&gref))
                     .await?;
-                let tmp_blob = blobs_dir.join(format!("{}.tmp-{}", entry.sha, nanos));
+                let tmp_blob = bdir.join(format!("{sha}.tmp-{nanos}"));
                 std::fs::write(&tmp_blob, &bytes)
                     .map_err(|e| AppError::Internal(format!("Failed caching asset blob: {e}")))?;
                 let _ = std::fs::rename(&tmp_blob, &blob_path);
-            }
-            if std::fs::hard_link(&blob_path, &dest).is_err() {
-                std::fs::copy(&blob_path, &dest)
-                    .map_err(|e| AppError::Internal(format!("Failed linking cached asset: {e}")))?;
-            }
-        } else {
-            let (bytes, _) = client
-                .get_raw_bytes(owner, repo, &entry.path, Some(git_ref))
-                .await?;
-            std::fs::write(&dest, &bytes)
-                .map_err(|e| AppError::Internal(format!("Failed writing asset: {e}")))?;
+                Ok(())
+            });
+        }
+
+        for (asset_path, dest) in direct_downloads {
+            let sem = fetch_sem.clone();
+            let cli = client.clone();
+            let own = owner.to_string();
+            let rep = repo.to_string();
+            let gref = git_ref.to_string();
+            join_set.spawn(async move {
+                let _permit = sem
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| AppError::Internal("Asset fetch semaphore closed".into()))?;
+                let (bytes, _) = cli
+                    .get_raw_bytes(&own, &rep, &asset_path, Some(&gref))
+                    .await?;
+                std::fs::write(&dest, &bytes)
+                    .map_err(|e| AppError::Internal(format!("Failed writing asset: {e}")))?;
+                Ok(())
+            });
+        }
+
+        while let Some(joined) = join_set.join_next().await {
+            joined.map_err(|e| AppError::Internal(format!("Asset fetch task failed: {e}")))??;
+        }
+    }
+
+    for (blob_path, dest) in to_link {
+        if std::fs::hard_link(&blob_path, &dest).is_err() {
+            std::fs::copy(&blob_path, &dest)
+                .map_err(|e| AppError::Internal(format!("Failed linking cached asset: {e}")))?;
         }
     }
 

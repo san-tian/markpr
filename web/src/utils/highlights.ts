@@ -303,7 +303,64 @@ interface AlnumIndex {
   nodes: Text[];
 }
 
-function indexAlnumTextNodes(root: HTMLElement, skipDiffMarks = false): AlnumIndex {
+/**
+ * Identify indices of margin line-number tokens (e.g. `001`..`999` emitted by `lineno.sty`
+ * in ACL / NeurIPS / ICML / CVPR review templates) so they never pollute sentence matching
+ * or receive bogus highlight boxes in page margins.
+ */
+function detectMarginLineNumberIndices(
+  entries: Array<{ index: number; text: string; leftRatio?: number }>,
+): Set<number> {
+  const skipped = new Set<number>();
+  const marginCols = new Map<number, Array<{ index: number; num: number }>>();
+
+  for (const e of entries) {
+    const trimmed = e.text.trim();
+    if (!/^\d{1,4}$/.test(trimmed)) continue;
+    if (e.leftRatio === undefined || !Number.isFinite(e.leftRatio)) continue;
+
+    // Extreme outer margins (< 8.5% or > 91% of page width): always margin line numbers
+    // (e.g. ACL review places left-column numbers around 2% and right-column numbers around 96%).
+    if (e.leftRatio < 0.085 || e.leftRatio > 0.91) {
+      skipped.add(e.index);
+      continue;
+    }
+
+    // Wider margin band (< 14% or > 86%): group by ~2% x-column bins to catch single-column
+    // templates (e.g. NeurIPS/ICLR lineno or modulolinenumbers[5]) without touching body digits.
+    if (e.leftRatio < 0.14 || e.leftRatio > 0.86) {
+      const bucket = Math.round(e.leftRatio * 50);
+      const list = marginCols.get(bucket);
+      const item = { index: e.index, num: Number(trimmed) };
+      if (list) list.push(item);
+      else marginCols.set(bucket, [item]);
+    }
+  }
+
+  for (const list of marginCols.values()) {
+    if (list.length < 4) continue;
+    let sequentialPairs = 0;
+    for (let i = 1; i < list.length; i += 1) {
+      const delta = list[i].num - list[i - 1].num;
+      if (delta === 1 || delta === 5 || delta === 10) {
+        sequentialPairs += 1;
+      }
+    }
+    if (sequentialPairs >= 3 && sequentialPairs >= Math.floor((list.length - 1) * 0.6)) {
+      for (const item of list) {
+        skipped.add(item.index);
+      }
+    }
+  }
+
+  return skipped;
+}
+
+function indexAlnumTextNodes(
+  root: HTMLElement,
+  skipDiffMarks = false,
+  pdfWrapRect?: DOMRect,
+): AlnumIndex {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const parent = node.parentElement;
@@ -319,13 +376,35 @@ function indexAlnumTextNodes(root: HTMLElement, skipDiffMarks = false): AlnumInd
     },
   });
 
+  const rawNodes: Text[] = [];
+  let cur: Node | null;
+  while ((cur = walker.nextNode())) {
+    rawNodes.push(cur as Text);
+  }
+
+  let skippedIndices: Set<number> | null = null;
+  if (pdfWrapRect && pdfWrapRect.width > 0) {
+    const marginCandidates: Array<{ index: number; text: string; leftRatio?: number }> = [];
+    for (let idx = 0; idx < rawNodes.length; idx += 1) {
+      const text = rawNodes[idx].nodeValue || '';
+      if (!/^\s*\d{1,4}\s*$/.test(text)) continue;
+      const rect = rawNodes[idx].parentElement?.getBoundingClientRect();
+      if (!rect || rect.width <= 0) continue;
+      const leftRatio = (rect.left - pdfWrapRect.left) / pdfWrapRect.width;
+      marginCandidates.push({ index: idx, text, leftRatio });
+    }
+    if (marginCandidates.length > 0) {
+      skippedIndices = detectMarginLineNumberIndices(marginCandidates);
+    }
+  }
+
   let norm = '';
   const map: AlnumCharEntry[] = [];
   const nodes: Text[] = [];
 
-  let cur: Node | null;
-  while ((cur = walker.nextNode())) {
-    const textNode = cur as Text;
+  for (let idx = 0; idx < rawNodes.length; idx += 1) {
+    if (skippedIndices?.has(idx)) continue;
+    const textNode = rawNodes[idx];
     const raw = textNode.nodeValue || '';
     const nodeIndex = nodes.length;
     nodes.push(textNode);
@@ -768,26 +847,44 @@ export interface PdfDiffHighlightItem {
 
 export interface PdfPageTextItem {
   str: string;
+  cssLeft?: number;
   cssBottom?: number;
 }
 
 /**
  * Determine whether a PDF page's extracted text content matches any PR `PreviewHighlight`.
- * Mirrors `findPdfDiffHighlights` normalization and header cutoff without requiring
- * canvas or `.textLayer` rendering, allowing instant changed-page filtering across all pages.
+ * Mirrors `findPdfDiffHighlights` normalization, margin line-number filtering, and header cutoff
+ * without requiring canvas or `.textLayer` rendering, allowing instant changed-page filtering.
  */
 export function pageTextMatchesHighlights(
   items: PdfPageTextItem[],
   pageHeight: number,
   highlights: PreviewHighlight[],
+  pageWidth = 0,
 ): boolean {
   if (items.length === 0 || highlights.length === 0) return false;
+
+  let skippedIndices: Set<number> | null = null;
+  if (pageWidth > 0) {
+    const marginCandidates: Array<{ index: number; text: string; leftRatio?: number }> = [];
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const it = items[idx];
+      if (!it.str || !/^\s*\d{1,4}\s*$/.test(it.str)) continue;
+      if (it.cssLeft === undefined || !Number.isFinite(it.cssLeft)) continue;
+      marginCandidates.push({ index: idx, text: it.str, leftRatio: it.cssLeft / pageWidth });
+    }
+    if (marginCandidates.length > 0) {
+      skippedIndices = detectMarginLineNumberIndices(marginCandidates);
+    }
+  }
 
   const headerCutoff = pageHeight > 0 ? pageHeight * 0.082 : 0;
   let norm = '';
   let bodyStartIdx: number | null = null;
 
-  for (const item of items) {
+  for (let idx = 0; idx < items.length; idx += 1) {
+    if (skippedIndices?.has(idx)) continue;
+    const item = items[idx];
     if (!item.str) continue;
     const chunk = normalizeAlnumString(item.str);
     if (!chunk) continue;
@@ -826,7 +923,7 @@ export function findPdfDiffHighlights(
   highlights: PreviewHighlight[],
 ): PdfDiffHighlightItem[] {
   if (wrapRect.width <= 0 || wrapRect.height <= 0 || highlights.length === 0) return [];
-  const { norm, map, nodes } = indexAlnumTextNodes(textLayer);
+  const { norm, map, nodes } = indexAlnumTextNodes(textLayer, false, wrapRect);
   if (!norm || map.length === 0) return [];
   const bodyStartIdx = computePdfBodyStartIdx(map, wrapRect);
 
@@ -849,17 +946,30 @@ export function findPdfDiffHighlights(
       startOffset -= 1;
     }
 
-    try {
-      const range = document.createRange();
-      range.setStart(startEntry.node, startOffset);
-      range.setEnd(
-        endPos.node,
-        Math.min(endPos.node.nodeValue?.length ?? 0, endPos.offset),
-      );
+    const endNodeIdx = nodes.indexOf(endPos.node);
+    if (endNodeIdx < startEntry.nodeIndex) continue;
 
-      const clientRects = Array.from(range.getClientRects()).filter(
-        (r) => r.width > 1 && r.height > 1 && r.height < wrapRect.height * 0.25,
-      );
+    try {
+      // Collect client rects per non-skipped text node so skipped margin line-number spans
+      // sitting in the DOM between lines never receive highlight boxes.
+      const range = document.createRange();
+      const clientRects: DOMRect[] = [];
+      for (let ni = startEntry.nodeIndex; ni <= endNodeIdx; ni += 1) {
+        const node = nodes[ni];
+        const rawLen = node.nodeValue?.length ?? 0;
+        if (rawLen === 0) continue;
+        const s = ni === startEntry.nodeIndex ? startOffset : 0;
+        const e = ni === endNodeIdx ? Math.min(rawLen, endPos.offset) : rawLen;
+        if (e <= s) continue;
+        range.setStart(node, s);
+        range.setEnd(node, e);
+        for (const r of Array.from(range.getClientRects())) {
+          if (r.width > 1 && r.height > 1 && r.height < wrapRect.height * 0.25) {
+            clientRects.push(r);
+          }
+        }
+      }
+
       const normalized: PdfHighlightRect[] = clientRects.map((r) => ({
         page: pageNumber,
         left: Math.max(0, (r.left - wrapRect.left) / wrapRect.width),

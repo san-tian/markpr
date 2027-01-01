@@ -349,9 +349,9 @@ export const PdfPreview: React.FC<Props> = ({
   onMouseUp,
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
-  const pageTextCacheRef = useRef<Map<number, { items: PdfPageTextItem[]; height: number }>>(
-    new Map(),
-  );
+  const pageTextCacheRef = useRef<
+    Map<number, { items: PdfPageTextItem[]; width: number; height: number }>
+  >(new Map());
   const lastVisiblePageRef = useRef<number>(1);
   const pendingScrollPageRef = useRef<number | null>(null);
   const onChangedPagesChangeRef = useRef(onChangedPagesChange);
@@ -503,24 +503,33 @@ export const PdfPreview: React.FC<Props> = ({
           const items: PdfPageTextItem[] = [];
           for (const it of tc.items) {
             if (!('str' in it) || !it.str) continue;
+            let cssLeft: number | undefined;
             let cssBottom: number | undefined;
             if (Array.isArray(it.transform) && it.transform.length >= 6) {
               const pt = vp.convertToViewportPoint(it.transform[4], it.transform[5]);
+              if (typeof pt?.[0] === 'number' && Number.isFinite(pt[0])) {
+                cssLeft = pt[0];
+              }
               if (typeof pt?.[1] === 'number' && Number.isFinite(pt[1])) {
                 cssBottom = pt[1];
               }
             }
-            items.push({ str: it.str, cssBottom });
+            items.push({ str: it.str, cssLeft, cssBottom });
           }
-          cached = { items, height: vp.height };
+          cached = { items, width: vp.width, height: vp.height };
           pageTextCacheRef.current.set(p, cached);
         }
-        if (pageTextMatchesHighlights(cached.items, cached.height, diffHighlights)) {
+        if (pageTextMatchesHighlights(cached.items, cached.height, diffHighlights, cached.width)) {
           matched.push(p);
         }
         if (
           figureOnlyHighlights.length > 0 &&
-          pageTextMatchesHighlights(cached.items, cached.height, figureOnlyHighlights)
+          pageTextMatchesHighlights(
+            cached.items,
+            cached.height,
+            figureOnlyHighlights,
+            cached.width,
+          )
         ) {
           figMatched.push(p);
         }

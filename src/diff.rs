@@ -236,6 +236,19 @@ fn is_latex_structural_line(trimmed: &str) -> bool {
     trimmed.starts_with('%')
         || trimmed.starts_with("\\documentclass")
         || trimmed.starts_with("\\usepackage")
+        || trimmed.starts_with("\\newcommand")
+        || trimmed.starts_with("\\renewcommand")
+        || trimmed.starts_with("\\providecommand")
+        || trimmed.starts_with("\\definecolor")
+        || trimmed.starts_with("\\title")
+        || trimmed.starts_with("\\author")
+        || trimmed.starts_with("\\date")
+        || trimmed.starts_with("\\maketitle")
+        || trimmed.starts_with("\\input")
+        || trimmed.starts_with("\\include")
+        || trimmed.starts_with("\\setcounter")
+        || trimmed.starts_with("\\raggedbottom")
+        || trimmed.starts_with("\\bibliographystyle")
         || trimmed.starts_with("\\begin{")
         || trimmed.starts_with("\\end{")
         || trimmed.starts_with("\\section")
@@ -787,6 +800,7 @@ fn replace_latex_cmd_balanced(s: &str, cmd: &str, open: &str, close: &str) -> St
 
 fn clean_latex_inline_text(s: &str) -> String {
     let mut out = s
+        .replace("\\\\", " ")
         .replace("\\%", "%")
         .replace("\\&", "&")
         .replace("\\_", "_")
@@ -1348,6 +1362,9 @@ fn extract_prose_from_block(block: &DocBlock, is_latex: bool) -> Option<String> 
         if t.starts_with("\\caption") {
             return extract_latex_brace_arg(t, "\\caption");
         }
+        if t.starts_with("\\title") {
+            return extract_latex_brace_arg(t, "\\title").map(|s| s.replace("\\\\", " "));
+        }
         for cmd in [
             "\\section*",
             "\\section",
@@ -1552,6 +1569,66 @@ fn unwrap_formatting_for_split(s: &str, is_latex: bool) -> String {
     }
 }
 
+/// Replace remaining custom LaTeX macros (e.g. `\model{}`, `\allfull{}`) with `DYNAMIC_MARK`
+/// so anchor matching bridges their expanded PDF text cleanly, while unwrapping single-argument
+/// inline styling macros (e.g. `\code{B15}` -> `B15`).
+fn replace_unknown_latex_macros_with_sentinel(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'*' {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'{' {
+                let mut depth = 1usize;
+                let mut k = j + 1;
+                let mut end_pos = None;
+                while k < bytes.len() {
+                    match bytes[k] {
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end_pos = Some(k);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                if let Some(end) = end_pos {
+                    let inner = s[j + 1..end].trim();
+                    if inner.is_empty() {
+                        // Zero-argument custom macro like `\model{}` or `\allfull{}`
+                        out.push(DYNAMIC_MARK);
+                    } else {
+                        // Custom inline wrapper macro like `\code{B15}` -> keep inner text
+                        out.push_str(&replace_unknown_latex_macros_with_sentinel(inner));
+                    }
+                    i = end + 1;
+                    continue;
+                }
+            }
+            // Bare zero-argument macro like `\model ` or `\eg`
+            out.push(DYNAMIC_MARK);
+            i = j;
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn to_sentinel_text(sentence: &str, is_latex: bool) -> String {
     if is_latex {
         let mut s = sentence.to_string();
@@ -1575,6 +1652,7 @@ fn to_sentinel_text(sentence: &str, is_latex: bool) -> String {
         }
         s = replace_inline_math_with_sentinel(&s);
         s = s
+            .replace("\\\\", " ")
             .replace("\\%", "%")
             .replace("\\&", "&")
             .replace("\\_", "_")
@@ -1592,6 +1670,7 @@ fn to_sentinel_text(sentence: &str, is_latex: bool) -> String {
             .replace("``", "\"")
             .replace("''", "\"")
             .replace('~', " ");
+        s = replace_unknown_latex_macros_with_sentinel(&s);
         collapse_ws(&s)
     } else {
         let mut s = replace_inline_math_with_sentinel(sentence);
@@ -2832,5 +2911,38 @@ mod tests {
             .rich_blocks
             .iter()
             .any(|b| b.status == "modified" && b.html.contains("figure-diff-block")));
+    }
+
+    #[test]
+    fn extracts_latex_title_and_splits_custom_zero_arg_macros_in_highlights() {
+        let old = concat!(
+            "\\newcommand{\\model}{DeepSeek-V4.1-Flash}\n",
+            "\\newcommand{\\allfull}{Full-16}\n",
+            "\\title{Old Paper Title\\\\With Line Break}\n",
+            "\\begin{document}\n",
+            "\\begin{abstract}\n",
+            "Old abstract text.\n",
+            "\\end{abstract}\n",
+        );
+        let new = concat!(
+            "\\newcommand{\\model}{DeepSeek-V4.1-Flash}\n",
+            "\\newcommand{\\allfull}{Full-16}\n",
+            "\\title{From Shared Weights to Shared Context:\\\\Transparent Specialist Switching}\n",
+            "\\begin{document}\n",
+            "\\begin{abstract}\n",
+            "Causal models such as \\model{} outperform \\allfull{} on \\code{FinQA} at 100\\% reuse.\n",
+            "\\end{abstract}\n",
+        );
+        let diff = compute_diff_with_options(old, new, None, true);
+        let hls = &diff.preview_highlights;
+        assert_eq!(hls.len(), 2, "expected title + abstract highlights: {hls:?}");
+        assert_eq!(
+            hls[0].anchors,
+            vec!["From Shared Weights to Shared Context: Transparent Specialist Switching"]
+        );
+        assert_eq!(
+            hls[1].anchors,
+            vec!["Causal models such as", "outperform", "on FinQA at 100% reuse."]
+        );
     }
 }
