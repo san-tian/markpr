@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT};
@@ -8,6 +10,23 @@ use serde_json::{json, Value};
 use crate::error::{AppError, Result};
 
 const GITHUB_API_VERSION: &str = "2022-11-28";
+
+fn shared_http_client() -> Result<reqwest::Client> {
+    static CLIENT: OnceLock<std::result::Result<reqwest::Client, String>> = OnceLock::new();
+    let res = CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .tcp_keepalive(std::time::Duration::from_secs(60))
+            .build()
+            .map_err(|e| format!("HTTP client error: {e}"))
+    });
+    match res {
+        Ok(c) => Ok(c.clone()),
+        Err(msg) => Err(AppError::Internal(msg.clone())),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -85,6 +104,7 @@ where
 #[derive(Clone)]
 pub struct GiteaClient {
     http: reqwest::Client,
+    headers: HeaderMap,
     provider: ForgeProvider,
     base_url: String,
     api_base: String,
@@ -173,14 +193,11 @@ impl GiteaClient {
             }
         }
 
-        let http = reqwest::Client::builder()
-            .default_headers(headers)
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .map_err(|e| AppError::Internal(format!("HTTP client error: {e}")))?;
+        let http = shared_http_client()?;
 
         Ok(Self {
             http,
+            headers,
             provider,
             base_url: normalized_base,
             api_base,
@@ -252,7 +269,7 @@ impl GiteaClient {
         body: Option<&Value>,
     ) -> Result<T> {
         let url = self.api_url(path);
-        let mut req = self.http.request(method, &url);
+        let mut req = self.http.request(method, &url).headers(self.headers.clone());
         if let Some(b) = body {
             req = req.json(b);
         }
@@ -291,7 +308,7 @@ impl GiteaClient {
         body: Option<&Value>,
     ) -> Result<()> {
         let url = self.api_url(path);
-        let mut req = self.http.request(method, &url);
+        let mut req = self.http.request(method, &url).headers(self.headers.clone());
         if let Some(b) = body {
             req = req.json(b);
         }
@@ -339,22 +356,21 @@ impl GiteaClient {
                     .await?
             }
             ForgeProvider::GitHub => {
-                let mut page1: Vec<GiteaRepo> = self
-                    .request_json(
+                let (page1_res, page2_res) = tokio::join!(
+                    self.request_json::<Vec<GiteaRepo>>(
                         Method::GET,
                         "/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member&page=1",
                         None,
-                    )
-                    .await?;
+                    ),
+                    self.request_json::<Vec<GiteaRepo>>(
+                        Method::GET,
+                        "/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member&page=2",
+                        None,
+                    ),
+                );
+                let mut page1 = page1_res?;
                 if page1.len() == 100 {
-                    if let Ok(page2) = self
-                        .request_json::<Vec<GiteaRepo>>(
-                            Method::GET,
-                            "/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member&page=2",
-                            None,
-                        )
-                        .await
-                    {
+                    if let Ok(page2) = page2_res {
                         for r in page2 {
                             if !page1.iter().any(|existing| existing.id == r.id) {
                                 page1.push(r);
@@ -537,6 +553,7 @@ impl GiteaClient {
                 let resp = self
                     .http
                     .get(&url)
+                    .headers(self.headers.clone())
                     .send()
                     .await
                     .map_err(|e| AppError::Upstream(502, format!("Cannot reach Gitea: {e}")))?;
@@ -568,10 +585,15 @@ impl GiteaClient {
                     encoded_path,
                     q
                 ));
+                let mut raw_headers = self.headers.clone();
+                raw_headers.insert(
+                    ACCEPT,
+                    HeaderValue::from_static("application/vnd.github.raw+json"),
+                );
                 let resp = self
                     .http
                     .get(&url)
-                    .header(ACCEPT, "application/vnd.github.raw+json")
+                    .headers(raw_headers)
                     .send()
                     .await
                     .map_err(|e| AppError::Upstream(502, format!("Cannot reach GitHub: {e}")))?;
